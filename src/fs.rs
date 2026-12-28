@@ -447,9 +447,30 @@ pub fn preview_until(
     Ok(result)
 }
 
+#[cfg(target_os = "linux")]
 pub fn open_external(path: &Path) -> Result<()> {
-    #[cfg(target_os = "linux")]
-    let mut command = std::process::Command::new("xdg-open");
+    use gio::prelude::{AppInfoExt, FileExt};
+
+    // Choose by content: the file:// scheme handler can be a file manager.
+    // GIO returns after launch, unlike xdg-open which can wait for the viewer.
+    let file = gio::File::for_path(path);
+    let content_type = file
+        .query_info(
+            "standard::content-type",
+            gio::FileQueryInfoFlags::NONE,
+            None::<&gio::Cancellable>,
+        )
+        .context("Не удалось прочитать сведения о файле")?
+        .content_type()
+        .context("Не удалось определить тип файла")?;
+    let app = gio::AppInfo::default_for_type(&content_type, false)
+        .with_context(|| format!("Нет приложения для файлов типа {content_type}"))?;
+    app.launch(&[file], None::<&gio::AppLaunchContext>)
+        .context("Не удалось запустить внешнее приложение")
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn open_external(path: &Path) -> Result<()> {
     #[cfg(target_os = "macos")]
     let mut command = std::process::Command::new("open");
     #[cfg(target_os = "windows")]
