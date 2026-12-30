@@ -313,6 +313,7 @@ pub fn preview_until(
         details: vec![
             format!("Размер   {}", size(meta.len())),
             format!("Изменён  {}", date(meta.modified().ok())),
+            format!("Создан   {}", date(meta.created().ok())),
         ],
         lines: vec![],
         code: None,
@@ -447,9 +448,37 @@ pub fn preview_until(
     Ok(result)
 }
 
+pub(crate) fn launch_viewer(app: &gio::AppInfo, file: gio::File) -> Result<(), gio::glib::Error> {
+    use gio::prelude::*;
+    #[cfg(target_os = "linux")]
+    {
+        use gio::glib::SpawnFlags;
+        use std::io::IsTerminal;
+
+        // A spawned viewer must not write over the terminal's alternate screen.
+        // Keep GIO's desktop arguments, D-Bus activation and launch errors intact.
+        if std::io::stdout().is_terminal()
+            && let Some(desktop) = app.downcast_ref::<gio::DesktopAppInfo>()
+        {
+            let mut flags = SpawnFlags::SEARCH_PATH | SpawnFlags::STDOUT_TO_DEV_NULL;
+            if std::io::stderr().is_terminal() {
+                flags |= SpawnFlags::STDERR_TO_DEV_NULL;
+            }
+            return desktop.launch_uris_as_manager(
+                &[&file.uri()],
+                None::<&gio::AppLaunchContext>,
+                flags,
+                None,
+                None,
+            );
+        }
+    }
+    app.launch(&[file], None::<&gio::AppLaunchContext>)
+}
+
 #[cfg(target_os = "linux")]
 pub fn open_external(path: &Path) -> Result<()> {
-    use gio::prelude::{AppInfoExt, FileExt};
+    use gio::prelude::FileExt;
 
     // Choose by content: the file:// scheme handler can be a file manager.
     // GIO returns after launch, unlike xdg-open which can wait for the viewer.
@@ -465,8 +494,7 @@ pub fn open_external(path: &Path) -> Result<()> {
         .context("Не удалось определить тип файла")?;
     let app = gio::AppInfo::default_for_type(&content_type, false)
         .with_context(|| format!("Нет приложения для файлов типа {content_type}"))?;
-    app.launch(&[file], None::<&gio::AppLaunchContext>)
-        .context("Не удалось запустить внешнее приложение")
+    launch_viewer(&app, file).context("Не удалось запустить внешнее приложение")
 }
 
 #[cfg(not(target_os = "linux"))]

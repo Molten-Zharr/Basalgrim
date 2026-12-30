@@ -1,5 +1,6 @@
 use super::*;
 use crate::app::{Dialog, PanelKind};
+use crate::places::{Item, PlaceSource, Section};
 use ratatui::{style::Style, widgets::Clear};
 
 pub fn buttons(
@@ -28,6 +29,38 @@ pub fn buttons(
         hit(app, r, Target::PanelOpen(kind));
     }
 }
+pub(super) fn place_label(item: &Item) -> String {
+    if item.source == PlaceSource::Standard {
+        format!(" {}", item.label)
+    } else {
+        format!(" •  {}", item.label)
+    }
+}
+
+pub(super) fn links(app: &App, trash_image: bool) -> [(&'static str, Target); 5] {
+    [
+        (" ♥  Избранное", Target::PlacesSection(Section::Favorites)),
+        (" ◷  Недавние", Target::PlacesSection(Section::Recent)),
+        (
+            if trash_image {
+                "    Корзина"
+            } else {
+                " [] Корзина"
+            },
+            Target::Action(Action::TrashView),
+        ),
+        (
+            if app.devices.working.is_some() {
+                " ▤  Накопители…"
+            } else {
+                " ▤  Накопители"
+            },
+            Target::Action(Action::Devices),
+        ),
+        (" ↔  Сеть", Target::Action(Action::Network)),
+    ]
+}
+
 pub(super) fn quick_access_row(
     app: &mut App,
     frame: &mut Frame,
@@ -142,29 +175,24 @@ pub fn render(app: &mut App, frame: &mut Frame, palette: Palette) {
         let block = panel(palette, " МЕСТА ", true);
         let inner = block.inner(area);
         frame.render_widget(block, area);
-        use crate::places::{PlaceSource, Section};
         let mut rows = vec![(
-            Section::Bookmarks.label().to_owned(),
+            format!(" {} ›", Section::Bookmarks.label()),
             Target::PlacesSection(Section::Bookmarks),
         )];
         rows.extend(app.quick_access_items().map(|i| {
             let i = i.into_owned();
+            let label = place_label(&i);
             let target = if i.source == PlaceSource::Standard {
                 Target::Place(i.path)
             } else {
                 Target::SavedPlace(i.path)
             };
-            (format!("  {}", i.label), target)
+            (label, target)
         }));
-        rows.push(("Корзина".into(), Target::Action(Action::TrashView)));
-        for section in [Section::Favorites, Section::Recent] {
-            rows.push((section.label().into(), Target::PlacesSection(section)));
-        }
-        rows.push(("Накопители".into(), Target::Action(Action::Devices)));
-        rows.push(("Сеть".into(), Target::Action(Action::Network)));
+        rows.extend(links(app, false).map(|(label, target)| (label.into(), target)));
         for d in app.devices.snapshot.devices() {
             rows.push((
-                d.label.clone(),
+                format!("    {}", d.label),
                 Target::DeviceOpen {
                     revision: app.devices.revision,
                     key: d.key,
@@ -177,7 +205,8 @@ pub fn render(app: &mut App, frame: &mut Frame, palette: Palette) {
             inner.width,
             inner.height.saturating_sub(2),
         );
-        let page = usize::from(body.height).max(1);
+        let pitch = if body.height >= 20 { 2 } else { 1 };
+        let page = usize::from(body.height.div_ceil(pitch)).max(1);
         app.design.panel_max = rows.len().saturating_sub(1);
         app.design.panel_selected = app.design.panel_selected.min(app.design.panel_max);
         if app.design.panel_selected < app.design.panel_offset {
@@ -194,12 +223,14 @@ pub fn render(app: &mut App, frame: &mut Frame, palette: Palette) {
         {
             let r = Rect::new(
                 body.x,
-                body.y + (i - app.design.panel_offset) as u16,
+                body.y + (i - app.design.panel_offset) as u16 * pitch,
                 body.width,
                 1,
             );
             let style = if i == app.design.panel_selected {
                 palette.selection()
+            } else if matches!(target, Target::PlacesSection(_) | Target::Action(_)) {
+                palette.accent()
             } else {
                 palette.text()
             };

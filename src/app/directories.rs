@@ -174,9 +174,7 @@ impl App {
                 match result {
                     Ok((cwd, entries, archive)) => {
                         tab.archive = archive;
-                        if tab.archive.is_some() {
-                            tab.filter_options.depth = Some(0);
-                        }
+                        tab.sync_archive_depth();
                         let previous = tab.tree.as_ref().map_or(&tab.entries, |t| &t.roots);
                         if (refreshing || !previous.is_empty())
                             && fingerprint(previous) != fingerprint(&entries)

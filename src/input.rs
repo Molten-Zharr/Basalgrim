@@ -170,6 +170,7 @@ pub enum Action {
     Home,
     Refresh,
     Search,
+    GlobalSearch,
     Path,
     Grid,
     Dual,
@@ -222,6 +223,7 @@ impl Action {
         Self::Home,
         Self::Refresh,
         Self::Search,
+        Self::GlobalSearch,
         Self::Path,
         Self::Grid,
         Self::View,
@@ -315,6 +317,7 @@ impl Action {
             Self::Home => "Домашняя папка",
             Self::Refresh => "Обновить",
             Self::Search => "Фильтр папки",
+            Self::GlobalSearch => "Поиск по компьютеру",
             Self::Path => "Перейти по пути",
             Self::Grid => "Значки / список",
             Self::View => "Режим просмотра",
@@ -387,6 +390,7 @@ pub fn default_bindings() -> Vec<Binding> {
     .collect();
     for (action, key, alt, shift) in [
         (Palette, 'p', false, true),
+        (GlobalSearch, 'f', false, true),
         (Extensions, 'x', true, false),
         (ExtensionCommands, 'x', true, true),
         (Places, 'b', false, false),

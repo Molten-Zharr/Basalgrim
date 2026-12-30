@@ -39,10 +39,7 @@ impl Default for Options {
 }
 impl Options {
     pub fn active(&self, query: &str) -> bool {
-        !query.is_empty()
-            || !self.extension.is_empty()
-            || self.kind != Kind::All
-            || self.depth != Some(0)
+        !query.is_empty() || !self.extension.is_empty() || self.kind != Kind::All
     }
     pub fn deep(&self) -> bool {
         self.depth != Some(0)
@@ -53,10 +50,11 @@ impl Options {
     }
     pub fn hint(&self) -> String {
         match self.depth {
-            Some(0) => "0 — только текущая папка".into(),
-            Some(1) => "1 — на одну папку внутрь".into(),
-            Some(n) => format!("{n} — на {n} папок внутрь"),
-            None => "Максимальная — все подпапки".into(),
+            Some(0) => "0 · текущая папка".into(),
+            Some(1) => "1 уровень".into(),
+            Some(n @ 2..=4) => format!("{n} уровня"),
+            Some(n) => format!("{n} уровней"),
+            None => "∞ · все подпапки".into(),
         }
     }
     pub fn matches_name(&self, name: &str, directory: bool, query: &str) -> bool {

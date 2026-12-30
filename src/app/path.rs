@@ -32,7 +32,175 @@ pub struct PathMenu {
     pub offset: usize,
     pub capacity: usize,
 }
+pub(super) struct AddressRequest {
+    token: u64,
+    owner: FilterOwner,
+    revision: u64,
+    cancel: crate::operations::Cancellation,
+}
+impl Drop for AddressRequest {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+    }
+}
+
+pub(super) struct Reveal {
+    request: u64,
+    name: std::ffi::OsString,
+    open: bool,
+}
 impl App {
+    fn address_error(&mut self, message: String) {
+        if let Some(Dialog::Edit {
+            kind: EditKind::Path(_),
+            error,
+            ..
+        }) = &mut self.dialog
+        {
+            *error = Some(fs::clean(&message));
+        }
+    }
+    pub(super) fn submit_address(&mut self, original: PathBuf, text: String) {
+        self.address = None;
+        if self.submit_after_paste() {
+            return;
+        }
+        if text == "trash:///" {
+            self.cancel_dialog();
+            self.open_trash(None);
+            return;
+        }
+        let path = if text.starts_with("file:/") {
+            match crate::clipboard::files::path(&text) {
+                Ok(path) => path,
+                Err(error) => {
+                    self.address_error(error.to_string());
+                    return;
+                }
+            }
+        } else if text.contains("://") {
+            self.cancel_dialog();
+            self.connect_address(text);
+            return;
+        } else if text == original.to_string_lossy() {
+            original
+        } else if text == "~" {
+            self.home().to_path_buf()
+        } else if let Some(rest) = text.strip_prefix("~/") {
+            self.home().join(rest)
+        } else {
+            self.tab().cwd.join(text)
+        };
+        if !self.in_trash() && self.tab().cwd == path {
+            self.cancel_dialog();
+            return;
+        }
+        let request = AddressRequest {
+            token: self.token(),
+            owner: FilterOwner::current(self, self.active),
+            revision: self.editor.revision,
+            cancel: Default::default(),
+        };
+        if self
+            .worker
+            .resolve_address(request.token, path, request.cancel.clone())
+        {
+            self.address = Some(request);
+        } else {
+            self.address_error("Не удалось проверить путь".into());
+        }
+    }
+
+    pub(super) fn accept_address(&mut self, token: u64, path: PathBuf, file: Result<bool, String>) {
+        if self.address.as_ref().is_none_or(|r| r.token != token) {
+            return;
+        }
+        let request = self.address.take().unwrap();
+        if !request.owner.valid(self)
+            || request.owner.owner.pane != self.active
+            || request.revision != self.editor.revision
+            || self.editor_menu.is_some()
+            || !matches!(
+                self.dialog,
+                Some(Dialog::Edit {
+                    kind: EditKind::Path(_),
+                    ..
+                })
+            )
+        {
+            return;
+        }
+        match file {
+            Err(error) => self.address_error(error),
+            Ok(is_file) => {
+                self.cancel_dialog();
+                self.hits.clear();
+                if is_file {
+                    self.reveal_path(&path, true);
+                } else {
+                    self.navigate(path, true);
+                }
+            }
+        }
+    }
+
+    /// Only the explicit address command opens a viewer. Search and places reveal the entry.
+    pub(super) fn reveal_path(&mut self, path: &Path, open: bool) {
+        let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+            return;
+        };
+        self.navigate(parent.to_owned(), true);
+        self.tab_mut().reset_filter_terms();
+        self.reveal = Some(Reveal {
+            request: self.tab().request,
+            name: name.to_owned(),
+            open,
+        });
+    }
+
+    pub(super) fn finish_reveal(&mut self) {
+        let Some(reveal) = &self.reveal else { return };
+        if reveal.request != self.tab().request || self.dialog.is_some() || self.in_trash() {
+            self.reveal = None;
+            return;
+        }
+        if self.tab().loading {
+            return;
+        }
+        let reveal = self.reveal.take().unwrap();
+        if self.tab().error.is_some() {
+            return;
+        }
+        // The worker canonicalizes the parent. Match the raw final component, never
+        // a shortened label, a lossy UTF-8 conversion, or the pre-scan selection.
+        let hidden = self.settings.hidden;
+        let tab = self.tab_mut();
+        let path = tab.cwd.join(&reveal.name);
+        // A collapsed tree projection already omits hidden nodes from entries.
+        if !hidden && reveal.name.as_encoded_bytes().starts_with(b".") {
+            tab.revealed.insert(path.clone());
+            tab.rebuild(hidden);
+        }
+        let Some(index) = tab
+            .visible
+            .iter()
+            .position(|&i| tab.entries[i].path == path)
+        else {
+            self.message("Файл или папка больше не найдены", true);
+            return;
+        };
+        tab.selected = index;
+        tab.follow_selection = true;
+        tab.reset_range();
+        if reveal.open && tab.archive.is_none() && !tab.entries[tab.visible[index]].directory {
+            self.message(
+                format!("Найден файл {}", reveal.name.to_string_lossy()),
+                false,
+            );
+            self.worker.open(path);
+        }
+    }
+
     pub fn take_text_copy(&mut self) -> Option<TextCopy> {
         self.text_copy.take()
     }

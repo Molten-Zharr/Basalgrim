@@ -183,6 +183,7 @@ impl Settings {
             Action::FontLarger,
             Action::FontSmaller,
             Action::Parent,
+            Action::GlobalSearch,
             Action::View,
             Action::Grouping,
             Action::Extensions,

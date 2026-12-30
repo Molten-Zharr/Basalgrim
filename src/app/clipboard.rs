@@ -145,9 +145,9 @@ impl App {
                         self.export_files(None);
                     }
                 } else {
-                    if let Some((id, _)) = self.text_paste {
+                    if let Some(paste) = &self.text_paste {
                         self.finish_text_paste(
-                            id,
+                            paste.id,
                             Err("Системный текстовый буфер недоступен".into()),
                         );
                     }

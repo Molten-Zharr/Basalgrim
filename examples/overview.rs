@@ -73,7 +73,7 @@ fn main() -> Result<()> {
         app.settings.appearance.font,
         app.settings.appearance.font_size,
         150,
-        38,
+        46,
     ))?;
     terminal.draw(|frame| ui::render(&mut app, frame))?;
     let backend = terminal.backend();

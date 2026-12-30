@@ -75,9 +75,11 @@ impl App {
             )
         } else {
             format!(
-                "{} элементов · {}",
+                "Элементов {} · глубина {}",
                 tab.visible.len(),
-                tab.filter_options.hint()
+                tab.filter_options
+                    .depth
+                    .map_or_else(|| "∞".into(), |d| d.to_string())
             )
         }
     }
@@ -177,7 +179,10 @@ impl App {
             for index in 0..self.panes[pane].tabs.len() {
                 let tab = &mut self.panes[pane].tabs[index];
                 let Some(run) = &mut tab.filter_run else {
+                    // Remember a depth without enumerating an entire new tree just
+                    // because the user navigated with an empty filter.
                     if tab.filter_options.deep()
+                        && tab.filtered()
                         && !tab.loading
                         && tab.error.is_none()
                         && tab.archive.is_none()
@@ -359,14 +364,6 @@ impl App {
             }
             FilterControl::SeparateSearch => {
                 self.dialog = None;
-                let text = self.tab().filter.clone();
-                self.begin_edit(
-                    EditKind::Search {
-                        original: text.clone(),
-                    },
-                    text.clone(),
-                    0..text.len(),
-                );
                 self.begin_recursive_search();
                 return;
             }
@@ -443,7 +440,7 @@ impl App {
                 })
                 .collect();
             rows.push((
-                "Отдельный поиск · F3".into(),
+                "Поиск в подпапках · F3".into(),
                 FilterControl::SeparateSearch,
                 self.filter_deep_allowed(menu.owner.owner.pane) && !self.busy,
             ));
@@ -458,7 +455,7 @@ impl App {
             ),
             (
                 format!(
-                    "{} Сохранять при переходе",
+                    "{} Переносить фильтр",
                     check(self.settings.keep_filters_on_navigation)
                 ),
                 FilterControl::Keep,
@@ -477,7 +474,11 @@ impl App {
             )
         }));
         rows.push((
-            format!("Расширение: .*{}*", o.extension),
+            if o.extension.is_empty() {
+                "Расширение: любое".into()
+            } else {
+                format!("Расширение: .*{}*", o.extension)
+            },
             FilterControl::Extension,
             true,
         ));

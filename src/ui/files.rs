@@ -56,13 +56,14 @@ pub fn render(
         }
     });
     let is_trash = app.trash_in(pane);
-    let detail_list = app.settings.view_mode() == crate::view::ViewMode::List && !is_trash;
+    let mode = app.settings.view_mode();
+    let has_header = mode != crate::view::ViewMode::Icons && !is_trash;
     let tab = app.file_tab(pane);
     let count = tab
         .filter_run
         .as_ref()
         .map_or(tab.visible.len(), |r| r.worker.results.total);
-    let counter = if detail_list && (!tab.loading || tab.refreshing) && tab.error.is_none() {
+    let counter = if has_header && (!tab.loading || tab.refreshing) && tab.error.is_none() {
         format!(" ({count})")
     } else {
         String::new()
@@ -116,7 +117,7 @@ pub fn render(
     let parts = Layout::vertical([
         Constraint::Length(1),
         Constraint::Length(if compact { 1 } else { 2 }),
-        Constraint::Length(u16::from(!compact && !detail_list)),
+        Constraint::Length(u16::from(!compact && !has_header)),
         Constraint::Min(1),
         Constraint::Length(if compact { 0 } else { 1 }),
         Constraint::Length(1),
@@ -131,23 +132,33 @@ pub fn render(
         palette,
     );
     super::filtering::bar(app, frame, parts[5], pane, palette);
-    let tab = app.file_tab(pane);
     if is_trash {
         super::trash::controls(app, frame, parts[2], palette);
     } else if !compact {
-        let mut labels = Vec::new();
-        if !detail_list
-            || !app
+        use crate::{columns::Column, view::ViewMode};
+        let tab = app.file_tab(pane);
+        let field = tab.sort.field().0;
+        let in_header = match mode {
+            ViewMode::Icons => false,
+            ViewMode::List => app
                 .settings
                 .list_columns
                 .columns
                 .iter()
-                .any(|c| c.column == tab.sort.field().0)
-        {
-            labels.push(tab.sort.label());
-        }
-        if !detail_list {
-            labels.push(format!("{count} элементов"));
+                .any(|c| c.column == field),
+            ViewMode::Columns => field == Column::Name,
+            ViewMode::Tree => tree_fields(inner.width)
+                .iter()
+                .any(|&(column, width)| column == field && width != Constraint::Length(0)),
+        };
+        let mut row = if has_header {
+            Rect::new(parts[1].x, parts[1].y, parts[1].width, 1)
+        } else {
+            parts[2]
+        };
+        let mut labels = Vec::new();
+        if !has_header {
+            labels.push(format!("Элементов {count}"));
             if !tab.filter.is_empty() {
                 labels.push(format!("/ {}", tab.filter));
             }
@@ -155,16 +166,23 @@ pub fn render(
         if tab.archive.is_some() {
             labels.push("Архив: только чтение".into());
         }
+        if !in_header {
+            let caption = format!(" {}", field.label());
+            let w = (caption.width() as u16 + 3).min(row.width);
+            sort_button(
+                app,
+                frame,
+                Rect { width: w, ..row },
+                pane,
+                &caption,
+                palette,
+            );
+            row.x += w;
+            row.width -= w;
+        }
         if !labels.is_empty() {
-            let row = if detail_list {
-                // The spare line above the breadcrumbs can show archive or hidden-sort details.
-                Rect::new(parts[1].x, parts[1].y, parts[1].width, 1)
-            } else {
-                parts[2]
-            };
             frame.render_widget(
-                Paragraph::new(format!(" {}", labels.join("  ·  ")))
-                    .style(palette.text().fg(palette.color("separator"))),
+                Paragraph::new(format!(" {}", labels.join("  ·  "))).style(palette.muted()),
                 row,
             );
         }
@@ -283,18 +301,10 @@ pub fn render(
         let owner = crate::app::PathOwner::current(app, pane);
         let request = app.panes[pane].tab().request;
         let tab = app.file_tab(pane);
-        let stride = tab.column_rows.max(1);
-        let count = tab
-            .group_view
-            .as_ref()
-            .map_or_else(|| tab.visible.len().div_ceil(stride), |v| v.total);
-        let first = tab
-            .group_view
-            .as_ref()
-            .map_or(tab.offset / stride, |v| v.offset);
+        let (first, count) = column_range(tab);
         frame.render_widget(
             Paragraph::new(format!(
-                "          {}–{} / {} столбцов",
+                "          Столбцы {}–{} / {}",
                 if count == 0 { 0 } else { first + 1 },
                 (first + tab.columns).min(count),
                 count
@@ -548,7 +558,7 @@ pub(super) fn shorten_name(name: &str, width: usize) -> String {
 
 fn grid(app: &mut App, frame: &mut Frame, area: Rect, pane: usize, palette: Palette) {
     let zoom = app.settings.file_zoom[pane];
-    let columns = (usize::from(area.width) / zoom.tile_width()).max(1);
+    let columns = zoom.grid_columns(area.width);
     let height = zoom.tile_height();
     let rows = (usize::from(area.height) / height).max(1);
     let count = columns * rows;
@@ -615,6 +625,60 @@ fn size_text(app: &App, pane: usize, entry: &fs::Entry) -> String {
         .unwrap_or_else(|| crate::columns::Column::Size.text(entry))
 }
 
+fn tile_details(app: &App, pane: usize, entry: &fs::Entry, width: usize, rows: u16) -> [String; 2] {
+    use crate::columns::Column;
+    let tab = app.file_tab(pane);
+    let trash = app.trash_in(pane);
+    let date = match tab.sort.field().0 {
+        field @ (Column::Created | Column::Accessed) if !trash => field,
+        _ => Column::Modified,
+    };
+    let (label, short, secondary, second_label) = match date {
+        Column::Created => ("Создан", "Созд.", Column::Modified, "Изменен"),
+        Column::Accessed => ("Доступ", "Дост.", Column::Modified, "Изменен"),
+        _ if trash => ("Удален", "Удал.", Column::Created, "Создан"),
+        _ => ("Изменен", "Изм.", Column::Created, "Создан"),
+    };
+    let stamp = date.text(entry);
+    let size = if entry.directory {
+        app.folder_size_label(pane, entry)
+            .unwrap_or_else(|| "Папка".to_owned())
+    } else {
+        fs::size(entry.size)
+    };
+    // Use the narrowest cell in the band, so a one-cell rounding difference
+    // or a shorter size does not switch labels on/off between neighbours.
+    let band = (usize::from(app.file_areas[pane].width) / tab.columns.max(1))
+        .saturating_sub(2)
+        .min(width);
+    let combined = format!("{stamp} · {size}");
+    let (first, second) = if band >= 26 && combined.width() <= width {
+        let line = if band >= 34 && label.width() + combined.width() < width {
+            format!("{label} {combined}")
+        } else if band >= 31 && short.width() + combined.width() < width {
+            format!("{short} {combined}")
+        } else {
+            combined
+        };
+        let other = if !trash && rows > 1 {
+            format!("{second_label} {}", secondary.text(entry))
+        } else {
+            String::new()
+        };
+        (line, other)
+    } else if combined.width() <= width && rows == 1 {
+        (combined, String::new())
+    } else {
+        let line = if band >= 20 {
+            format!("{short} {stamp}")
+        } else {
+            stamp
+        };
+        (line, size)
+    };
+    [first, second]
+}
+
 fn draw_tile(
     app: &mut App,
     frame: &mut Frame,
@@ -623,7 +687,11 @@ fn draw_tile(
     index: usize,
     palette: Palette,
 ) {
-    if app.file_tab(pane).filtered() && rect.height < 4 {
+    if rect.is_empty() {
+        return;
+    }
+    let filtered = app.file_tab(pane).filtered();
+    if rect.height < 3 || (filtered && rect.height < 4) {
         draw_name_row(
             app,
             frame,
@@ -633,15 +701,23 @@ fn draw_tile(
             palette,
             false,
         );
-        if rect.height > 1 {
+        if rect.height > 1 && filtered {
             draw_location(
                 app,
                 frame,
-                Rect::new(rect.x, rect.y + 1, rect.width, 1),
+                Rect::new(rect.x, rect.bottom() - 1, rect.width, 1),
                 pane,
                 index,
                 palette,
             );
+        }
+        if rect.height > 1 + u16::from(filtered) {
+            let entry = &app.file_tab(pane).entries[app.file_tab(pane).visible[index]];
+            let style = row_style(app, pane, index, palette).fg(palette.color("folder_path"));
+            let [detail, _] = tile_details(app, pane, entry, rect.width.into(), 1);
+            let info = Rect::new(rect.x, rect.y + 1, rect.width, 1);
+            frame.render_widget(Paragraph::new(detail).centered().style(style), info);
+            hit(app, info, Target::Entry { pane, index });
         }
         return;
     }
@@ -668,18 +744,23 @@ fn draw_tile(
     } else {
         palette.color("folder_path")
     });
+    // Keep the result's path separate from its metadata. In narrow panes
+    // the second metadata line is occupied by the size.
+    let path_rows = u16::from(filtered);
+    let gap = u16::from(rect.height >= 6 + path_rows);
+    let detail_rows = if rect.height >= 4 + path_rows { 2 } else { 1 };
     let icon_area = Rect::new(
         rect.x,
         rect.y,
         rect.width,
-        (app.settings.file_zoom[pane].tile_height() as u16 - 3).min(rect.height.saturating_sub(1)),
+        rect.height - 1 - detail_rows - path_rows - gap,
     );
     let slot = if symbol.is_none()
         && !icon_area.is_empty()
         && app.icon_backend.supports_images()
         && app.settings.appearance.icon_mode == crate::preferences::IconMode::Images
     {
-        let width = icon_area.width.min(3 * icon_area.height);
+        let width = icon_area.width.saturating_sub(6).min(4 * icon_area.height);
         Some(image_slot(
             entry,
             app.file_tab(pane).request,
@@ -693,11 +774,20 @@ fn draw_tile(
             palette,
         ))
     } else {
+        let symbol = symbol.or_else(|| {
+            (icon_area.height == 1).then_some(if entry.directory { "▣" } else { "▤" })
+        });
+        let lines = if symbol.is_some() { 1 } else { 2 };
+        let inset = icon_area.height.saturating_sub(lines) / 2;
         frame.render_widget(
             Paragraph::new(symbol.map_or_else(|| icon.join("\n"), str::to_owned))
                 .alignment(Alignment::Center)
                 .style(icon_style),
-            icon_area,
+            Rect {
+                y: icon_area.y + inset,
+                height: icon_area.height - inset,
+                ..icon_area
+            },
         );
         None
     };
@@ -705,9 +795,7 @@ fn draw_tile(
     if rect.height > 0 && rect.width > 2 {
         let prefix = if marked { "● " } else { "" };
         let label_width = rect.width - 2;
-        let tag = if !renaming
-            && (app.settings.auto_folder_sizes || app.file_tab(pane).filtered() || rect.height < 4)
-        {
+        let tag = if !renaming {
             folder_tag(decoration, label_width)
         } else {
             String::new()
@@ -717,7 +805,7 @@ fn draw_tile(
             pane,
             entry,
             label_width.saturating_sub((tag.width() + prefix.width()) as u16),
-            rect.height < 4 || app.file_tab(pane).filtered(),
+            false,
         );
         let name_width = usize::from(label_width).saturating_sub(prefix.width() + suffix.width());
         let row = Rect::new(rect.x + 1, rect.y + icon_area.height, label_width, 1);
@@ -769,31 +857,21 @@ fn draw_tile(
             );
         }
     }
-    if rect.height > icon_area.height + 1 {
-        let detail = if app.file_tab(pane).filtered() {
-            location_label(app, pane, entry)
-        } else if let Some(size) = app.folder_size_label(pane, entry) {
-            size
-        } else if let Some(tag) = decoration.map(|d| &d.style.tag).filter(|t| !t.is_empty()) {
-            format!("#{tag}")
-        } else if entry.directory {
-            "Папка".into()
-        } else {
-            fs::size(entry.size)
-        };
+    let width = rect.width.saturating_sub(2);
+    let details = tile_details(app, pane, entry, width.into(), detail_rows);
+    let location = filtered.then(|| location_label(app, pane, entry));
+    for (i, label) in details
+        .iter()
+        .take(usize::from(detail_rows))
+        .chain(location.iter())
+        .enumerate()
+    {
+        let row = Rect::new(rect.x + 1, icon_area.bottom() + 1 + i as u16, width, 1);
         frame.render_widget(
-            Paragraph::new(shorten_name(
-                &detail,
-                usize::from(rect.width.saturating_sub(2)),
-            ))
-            .alignment(Alignment::Center)
-            .style(base.fg(palette.color("folder_path"))),
-            Rect::new(
-                rect.x + 1,
-                rect.y + icon_area.height + 1,
-                rect.width.saturating_sub(2),
-                1,
-            ),
+            Paragraph::new(shorten_name(label, width.into()))
+                .centered()
+                .style(base.fg(palette.color("folder_path"))),
+            row,
         );
     }
     if rename_area.is_some() {
@@ -813,7 +891,7 @@ fn draw_tile(
             Target::EntryBackground,
         );
     }
-    if rect.height > icon_area.height + 2 {
+    if gap > 0 {
         hit(
             app,
             Rect::new(rect.x, rect.bottom() - 1, rect.width, 1),
@@ -889,6 +967,89 @@ fn row_body(
     }
 }
 
+fn tree_fields(width: u16) -> [(crate::columns::Column, Constraint); 4] {
+    use crate::columns::Column;
+    [
+        (Column::Name, Constraint::Min(12)),
+        (Column::Size, Constraint::Length(10)),
+        (
+            Column::Kind,
+            Constraint::Length(if width > 65 { 12 } else { 0 }),
+        ),
+        (
+            Column::Modified,
+            Constraint::Length(if width > 85 { 15 } else { 0 }),
+        ),
+    ]
+}
+
+fn fixed_header(
+    app: &mut App,
+    frame: &mut Frame,
+    area: Rect,
+    pane: usize,
+    column: crate::columns::Column,
+    palette: Palette,
+) {
+    use crate::columns::Column;
+    if area.is_empty() {
+        return;
+    }
+    let trash = app.trash_in(pane);
+    let enabled = !trash || matches!(column, Column::Name | Column::Modified);
+    let label = match column {
+        Column::Name => " Имя",
+        Column::Modified if trash => "Удален",
+        Column::Modified => "Изменен",
+        _ => column.label(),
+    };
+    let (active, descending) = app.file_tab(pane).sort.field();
+    let marker = if active != column {
+        ""
+    } else if descending {
+        " ↓"
+    } else {
+        " ↑"
+    };
+    frame.render_widget(
+        Paragraph::new(format!("{label}{marker}")).style(if active == column {
+            palette.accent()
+        } else {
+            palette.muted()
+        }),
+        area,
+    );
+    if enabled {
+        sort_hit(app, area, pane, crate::app::SortControl::Column(column));
+    }
+}
+
+fn column_range(tab: &crate::model::Tab) -> (usize, usize) {
+    let stride = tab.column_rows.max(1);
+    tab.group_view.as_ref().map_or_else(
+        || (tab.offset / stride, tab.visible.len().div_ceil(stride)),
+        |view| (view.offset, view.total),
+    )
+}
+
+fn name_headers(app: &mut App, frame: &mut Frame, area: Rect, pane: usize, palette: Palette) {
+    let tab = app.file_tab(pane);
+    let columns = tab.columns.max(1);
+    let (first, count) = column_range(tab);
+    for i in 0..count.saturating_sub(first).clamp(1, columns) {
+        let x = area.x + (i * usize::from(area.width) / columns) as u16;
+        let right = area.x + ((i + 1) * usize::from(area.width) / columns) as u16;
+        fixed_header(
+            app,
+            frame,
+            Rect::new(x, area.y, right - x, 1),
+            pane,
+            crate::columns::Column::Name,
+            palette,
+        );
+    }
+}
+
 fn columns(app: &mut App, frame: &mut Frame, area: Rect, pane: usize, palette: Palette) {
     let entry_height = row_height(app, pane, area.height.saturating_sub(1));
     let rows = (usize::from(area.height.saturating_sub(1)) / entry_height).max(1);
@@ -914,10 +1075,7 @@ fn columns(app: &mut App, frame: &mut Frame, area: Rect, pane: usize, palette: P
     tab.offset = first * rows;
     let start = tab.offset;
     let len = tab.visible.len();
-    frame.render_widget(
-        Paragraph::new(" Имя").style(palette.muted()),
-        Rect::new(area.x, area.y, area.width, 1),
-    );
+    name_headers(app, frame, area, pane, palette);
     if area.height <= 1 {
         return;
     }
@@ -1162,28 +1320,15 @@ fn table_rows(
         detail_list(app, frame, area, pane, palette, &bodies);
         return;
     }
-    let name_width = area.width.saturating_sub(
-        13 + if area.width > 65 { 12 } else { 0 } + if area.width > 85 { 15 } else { 0 },
-    );
-    let widths = [
-        Constraint::Min(12),
-        Constraint::Length(10),
-        Constraint::Length(if area.width > 65 { 12 } else { 0 }),
-        Constraint::Length(if area.width > 85 { 15 } else { 0 }),
-    ];
-    let date = if app.trash_in(pane) {
-        "Удалён"
-    } else {
-        "Изменён"
-    };
-    frame.render_widget(
-        Table::new(
-            [Row::new([" Имя", "Размер", "Тип", date]).style(palette.muted())],
-            widths,
-        )
-        .column_spacing(1),
-        Rect::new(area.x, area.y, area.width, 1),
-    );
+    let fields = tree_fields(area.width);
+    let widths = fields.map(|(_, width)| width);
+    let header = Layout::horizontal(widths)
+        .spacing(1)
+        .split(Rect::new(area.x, area.y, area.width, 1));
+    let name_width = header[0].width;
+    for (r, (column, _)) in header.iter().zip(fields) {
+        fixed_header(app, frame, *r, pane, column, palette);
+    }
     let tree = !app.trash_in(pane) && !app.file_tab(pane).filtered();
     for (index, body) in bodies {
         let tab = app.file_tab(pane);
@@ -1351,7 +1496,7 @@ fn grouped(app: &mut App, frame: &mut Frame, area: Rect, pane: usize, palette: P
     }
     let zoom = app.settings.file_zoom[pane];
     let columns = match mode {
-        ViewMode::Icons => (usize::from(area.width) / zoom.tile_width()).max(1),
+        ViewMode::Icons => zoom.grid_columns(area.width),
         ViewMode::Columns => usize::from(app.settings.view_columns)
             .min(usize::from(area.width) / 12)
             .max(1),
@@ -1420,10 +1565,7 @@ fn grouped(app: &mut App, frame: &mut Frame, area: Rect, pane: usize, palette: P
         table_rows(app, frame, area, pane, palette, &rows, entry_height);
     } else {
         if mode == ViewMode::Columns && !compact_columns {
-            frame.render_widget(
-                Paragraph::new(" Имя").style(palette.muted()),
-                Rect::new(area.x, area.y, area.width, 1),
-            );
+            name_headers(app, frame, area, pane, palette);
         }
         for (index, col, row) in items {
             let left = content.x + (col * usize::from(content.width) / columns) as u16;

@@ -3,8 +3,6 @@ use crate::{
     app::PlaceControl,
     places::{PlaceSource, Section},
 };
-use ratatui::widgets::Clear;
-
 pub fn render(app: &mut App, frame: &mut Frame, palette: Palette) {
     let area = frame.area();
     let rect = Rect::new(
@@ -13,45 +11,29 @@ pub fn render(app: &mut App, frame: &mut Frame, palette: Palette) {
         area.width.min(84),
         area.height.min(24),
     );
-    app.icon_slots
-        .retain(|s| s.area.intersection(rect).is_empty());
-    app.preview_slot = None;
-    frame.render_widget(Clear, rect);
-    let block = panel(palette, " Места ", true);
-    let inner = block.inner(rect);
-    frame.render_widget(block, rect);
-    app.hits.clear();
-    hit(app, area, Target::DismissMenu);
-    hit(app, rect, Target::MenuBackground);
+    let inner = menu::popup(app, frame, rect, "Места", palette);
     if inner.width < 28 || inner.height < 9 {
         return;
     }
-    let close = Rect::new(rect.right() - 4, rect.y, 3, 1);
-    frame.render_widget(Paragraph::new(" × ").style(palette.accent()), close);
-    hit(app, close, Target::Cancel);
-    let (mut x, mut y) = (inner.x, inner.y);
-    for section in Section::ALL {
-        let label = format!(" {} ", section.label());
-        let width = label.width() as u16;
-        if x + width > inner.right() {
-            x = inner.x;
-            y += 1;
-        }
-        let r = Rect::new(x, y, width, 1);
-        frame.render_widget(
-            Paragraph::new(label).style(if section == app.places_view.section {
-                palette.selection()
-            } else {
-                palette.accent()
-            }),
-            r,
-        );
-        hit(app, r, Target::PlacesSection(section));
-        x = r.right();
+    let row = |y| Rect::new(inner.x, y, inner.width, 1);
+    for (r, section) in cells::<3>(row(inner.y)).into_iter().zip(Section::ALL) {
+        let label = if section == Section::Bookmarks && r.width < 14 {
+            "Папки"
+        } else {
+            section.label()
+        };
+        let style = if section == app.places_view.section {
+            palette.selection()
+        } else {
+            palette.accent()
+        };
+        button(app, frame, r, label, Target::PlacesSection(section), style);
     }
     let view = &mut app.places_view;
-    let first_row = y + 1;
-    view.page = usize::from(inner.bottom() - 6 - first_row);
+    let first_row = inner.y + if inner.height >= 15 { 2 } else { 1 };
+    let pitch = if inner.height >= 18 { 2 } else { 1 };
+    let detail_row = inner.bottom() - (4 + 2 * pitch);
+    view.page = usize::from(detail_row - first_row);
     if view.selected < view.offset {
         view.offset = view.selected;
     }
@@ -73,7 +55,7 @@ pub fn render(app: &mut App, frame: &mut Frame, palette: Palette) {
             inner.width,
             1,
         );
-        let label = format!(" {}", item.label);
+        let label = panels::place_label(item);
         frame.render_widget(
             Paragraph::new(super::files::shorten_name(&label, usize::from(r.width))).style(
                 if index == view.selected {
@@ -100,11 +82,14 @@ pub fn render(app: &mut App, frame: &mut Frame, palette: Palette) {
                 "Нет совпадений".into()
             }
         });
-    let detail_row = inner.bottom() - 6;
     frame.render_widget(
         Paragraph::new(super::files::shorten_name(&detail, inner.width as usize))
             .style(palette.muted()),
-        Rect::new(inner.x, detail_row, inner.width, 1),
+        row(if selected.is_some() {
+            detail_row
+        } else {
+            first_row
+        }),
     );
     let status = app
         .library
@@ -120,14 +105,14 @@ pub fn render(app: &mut App, frame: &mut Frame, palette: Palette) {
                 "Закрепите нужную папку"
             }
         } else {
-            "Удаление из списка сохраняет файл"
+            "Файл останется на диске"
         });
     frame.render_widget(
         Paragraph::new(status).style(palette.muted()),
         Rect::new(inner.x, detail_row + 1, inner.width, 1),
     );
     let page = format!(
-        " {} / {}",
+        "Действия · {} / {}",
         if view.rows.is_empty() {
             0
         } else {
@@ -135,15 +120,7 @@ pub fn render(app: &mut App, frame: &mut Frame, palette: Palette) {
         },
         view.rows.len()
     );
-    frame.render_widget(
-        Paragraph::new(page).style(palette.muted()),
-        Rect::new(
-            inner.x + 7,
-            detail_row + 2,
-            inner.width.saturating_sub(7),
-            1,
-        ),
-    );
+    menu::heading(frame, row(detail_row + 2), &page, palette);
     let has_item = selected.is_some();
     let remove = has_item && app.library.writable();
     let rename = has_item
@@ -153,44 +130,45 @@ pub fn render(app: &mut App, frame: &mut Frame, palette: Palette) {
     for (r, target) in hits {
         hit(app, r, target);
     }
-    for (x, y, label, control, enabled) in [
-        (0, 2, " ↑ ", PlaceControl::Up, has_item),
-        (3, 2, " ↓ ", PlaceControl::Down, has_item),
-        (0, 3, " Открыть ", PlaceControl::Open, has_item),
-        (9, 3, " В папку ", PlaceControl::Reveal, has_item),
-        (19, 3, " Убрать ", PlaceControl::Remove, remove),
+    let [open, reveal, remove_area] = cells(row(detail_row + 3));
+    let [add, name, filter] = cells(row(detail_row + 3 + pitch));
+    let [up, refresh, down] = cells(row(detail_row + 3 + 2 * pitch));
+    for (area, label, control, enabled) in [
+        (open, "Открыть", PlaceControl::Open, has_item),
+        (reveal, "В папку", PlaceControl::Reveal, has_item),
+        (remove_area, "Убрать", PlaceControl::Remove, remove),
         (
-            0,
-            4,
-            " Добавить папку ",
+            add,
+            if add.width >= 16 {
+                "Закрепить папку"
+            } else {
+                "Закрепить"
+            },
             PlaceControl::Add,
             app.places_view.section == Section::Bookmarks && app.can_bookmark(),
         ),
-        (16, 4, " Название ", PlaceControl::Rename, rename),
-        (0, 5, " Фильтр / ", PlaceControl::Filter, true),
+        (name, "Название", PlaceControl::Rename, rename),
+        (filter, "Фильтр /", PlaceControl::Filter, true),
+        (up, "↑ Выше", PlaceControl::Up, has_item),
         (
-            12,
-            5,
-            " Обновить ",
+            refresh,
+            "Обновить",
             PlaceControl::Refresh,
             app.library.pending == 0,
         ),
+        (down, "↓ Ниже", PlaceControl::Down, has_item),
     ] {
-        let r = Rect::new(
-            inner.x + x,
-            detail_row + y,
-            (label.width() as u16).min(inner.width.saturating_sub(x)),
-            1,
-        );
-        frame.render_widget(
-            Paragraph::new(label).style(if enabled {
+        button(
+            app,
+            frame,
+            area,
+            label,
+            Target::PlacesControl { revision, control },
+            if enabled {
                 palette.accent()
             } else {
                 palette.muted()
-            }),
-            r,
+            },
         );
-        // Every row owns hover; dispatch rechecks availability and the rendered revision.
-        hit(app, r, Target::PlacesControl { revision, control });
     }
 }

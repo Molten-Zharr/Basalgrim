@@ -5,20 +5,33 @@ use crate::{
     input::{Input, Key},
 };
 #[derive(Clone, Copy)]
+pub enum SortControl {
+    Choose(Position),
+    Reverse,
+    Column(Column),
+}
+#[derive(Clone, Copy)]
 enum Choice {
     Group(Grouping),
     Sort(fs::Sort),
 }
 
 pub struct FieldMenuRow {
+    pub(crate) section: &'static str,
     pub label: String,
     pub checked: Option<bool>,
     choice: Option<Choice>,
 }
 
 impl FieldMenuRow {
-    fn option(label: impl Into<String>, active: bool, choice: Choice) -> Self {
+    fn option(
+        section: &'static str,
+        label: impl Into<String>,
+        active: bool,
+        choice: Choice,
+    ) -> Self {
         Self {
+            section,
             label: label.into(),
             checked: Some(active),
             choice: Some(choice),
@@ -42,6 +55,7 @@ pub struct FieldMenu {
 
 fn group_rows(policy: Grouping) -> Vec<FieldMenuRow> {
     let mut rows = vec![FieldMenuRow::option(
+        "Режим",
         "Без группировки",
         !policy.enabled,
         Choice::Group(Grouping {
@@ -58,19 +72,22 @@ fn group_rows(policy: Grouping) -> Vec<FieldMenuRow> {
         if field != policy.field {
             next.descending = next.date();
         }
-        let label = if next.date() {
-            format!("{} · месяц", field.label())
-        } else {
-            field.label().into()
+        let label = match field {
+            Column::Created => "Месяц создания",
+            Column::Modified => "Месяц изменения",
+            Column::Accessed => "Месяц доступа",
+            _ => field.label(),
         };
         rows.push(FieldMenuRow::option(
+            field.section(),
             label,
             next == policy,
             Choice::Group(next),
         ));
     }
     rows.push(FieldMenuRow {
-        label: format!("Порядок: {}", policy.order_label()),
+        section: "Порядок",
+        label: policy.order_label().to_owned(),
         checked: None,
         choice: policy.enabled.then_some(Choice::Group(Grouping {
             descending: !policy.descending,
@@ -92,6 +109,7 @@ fn sort_rows(sort: fs::Sort, trash: bool) -> Vec<FieldMenuRow> {
         .map(|&field| {
             let label = field.sort_label(trash);
             FieldMenuRow::option(
+                field.section(),
                 label,
                 field == current,
                 Choice::Sort(fs::Sort::Field(field, descending)),
@@ -101,6 +119,7 @@ fn sort_rows(sort: fs::Sort, trash: bool) -> Vec<FieldMenuRow> {
     for (reverse, label) in [(false, "По возрастанию ↑"), (true, "По убыванию ↓")]
     {
         rows.push(FieldMenuRow::option(
+            "Порядок",
             label,
             reverse == descending,
             Choice::Sort(fs::Sort::Field(current, reverse)),
@@ -110,6 +129,25 @@ fn sort_rows(sort: fs::Sort, trash: bool) -> Vec<FieldMenuRow> {
 }
 
 impl App {
+    pub(super) fn pane_sort(&mut self, owner: FilterOwner, sort: fs::Sort, control: SortControl) {
+        let pane = owner.owner.pane;
+        if self.dialog.is_some()
+            || !owner.valid(self)
+            || self.file_tab(pane).sort != sort
+            || (!self.settings.dual && pane != self.active)
+        {
+            return;
+        }
+        self.active = pane;
+        self.typeahead = None;
+        let (field, descending) = sort.field();
+        match control {
+            SortControl::Choose(anchor) => self.open_field_menu(Action::Sort, anchor),
+            SortControl::Reverse => self.apply_sort(fs::Sort::Field(field, !descending)),
+            SortControl::Column(column) => self.sort_column(column),
+        }
+    }
+
     pub fn set_grouping(&mut self, policy: Grouping) {
         self.finish_column_drag(true);
         self.cancel_file_drag();

@@ -136,6 +136,12 @@ impl App {
             return;
         }
         self.active = c.owner.pane;
+        self.sort_column(column);
+    }
+    pub(super) fn sort_column(&mut self, column: Column) {
+        if self.in_trash() && !matches!(column, Column::Name | Column::Modified) {
+            return;
+        }
         let (current, descending) = self.tab().sort.field();
         self.apply_sort(fs::Sort::Field(column, current == column && !descending));
     }

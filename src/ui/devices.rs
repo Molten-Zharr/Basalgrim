@@ -1,14 +1,13 @@
 use super::*;
 use crate::{app::DeviceControl, devices::Kind};
-use ratatui::widgets::{Clear, Wrap};
-
+use ratatui::widgets::Wrap;
 pub fn render(app: &mut App, frame: &mut Frame, palette: Palette) {
     let area = frame.area();
     let width = area.width.min(76);
     let height = area.height.min(
         (app.devices_view.rows.len() as u16)
-            .saturating_add(9)
-            .clamp(12, 22),
+            .saturating_add(11)
+            .clamp(14, 24),
     );
     let rect = Rect::new(
         area.x + (area.width - width) / 2,
@@ -16,22 +15,10 @@ pub fn render(app: &mut App, frame: &mut Frame, palette: Palette) {
         width,
         height,
     );
-    app.icon_slots
-        .retain(|s| s.area.intersection(rect).is_empty());
-    app.preview_slot = None;
-    frame.render_widget(Clear, rect);
-    let block = panel(palette, " Накопители ", true);
-    let inner = block.inner(rect);
-    frame.render_widget(block, rect);
-    app.hits.clear();
-    hit(app, area, Target::DismissMenu);
-    hit(app, rect, Target::MenuBackground);
+    let inner = menu::popup(app, frame, rect, "Накопители", palette);
     if inner.width < 28 || inner.height < 9 {
         return;
     }
-    let close = Rect::new(rect.right() - 4, rect.y, 3, 1);
-    frame.render_widget(Paragraph::new(" × ").style(palette.accent()), close);
-    hit(app, close, Target::Cancel);
     let revision = app.devices_view.revision;
     if let Some(plan) = &app.devices_view.confirm {
         let label = plan
@@ -47,28 +34,38 @@ pub fn render(app: &mut App, frame: &mut Frame, palette: Palette) {
                 .style(palette.text()).wrap(Wrap { trim: true }),
             Rect::new(inner.x, inner.y, inner.width, inner.height - 2),
         );
+        let [confirm, cancel] = cells(Rect::new(inner.x, inner.bottom() - 1, inner.width, 1));
+        let enabled = !app.busy && app.devices.working.is_none() && app.devices.ready;
         button(
             app,
             frame,
-            palette,
-            Rect::new(inner.x, inner.bottom() - 1, 12, 1),
-            " Извлечь ",
-            DeviceControl::Confirm,
-            !app.busy && app.devices.working.is_none() && app.devices.ready,
+            confirm,
+            "Извлечь",
+            Target::DeviceControl {
+                revision,
+                control: DeviceControl::Confirm,
+            },
+            if enabled {
+                palette.accent()
+            } else {
+                palette.muted()
+            },
         );
         button(
             app,
             frame,
-            palette,
-            Rect::new(inner.x + 14, inner.bottom() - 1, 10, 1),
-            " Отмена ",
-            DeviceControl::Back,
-            true,
+            cancel,
+            "Отмена",
+            Target::DeviceControl {
+                revision,
+                control: DeviceControl::Back,
+            },
+            palette.accent(),
         );
         return;
     }
     let v = &mut app.devices_view;
-    v.page = (inner.height - 6) as usize;
+    v.page = (inner.height - 8) as usize;
     if v.selected < v.offset {
         v.offset = v.selected;
     }
@@ -110,7 +107,7 @@ pub fn render(app: &mut App, frame: &mut Frame, palette: Palette) {
                 "Поиск накопителей…".into()
             }
         });
-    let row = inner.bottom() - 6;
+    let row = inner.bottom() - 8;
     frame.render_widget(
         Paragraph::new(files::shorten_name(
             &fs::clean(&detail),
@@ -157,66 +154,51 @@ pub fn render(app: &mut App, frame: &mut Frame, palette: Palette) {
         available(Kind::Eject),
     );
     let count = format!(
-        " {} / {}",
+        "Действия · {} / {}",
         if v.rows.is_empty() { 0 } else { v.selected + 1 },
         v.rows.len()
     );
-    for (r, t) in hits {
-        hit(app, r, t);
-    }
-    for (x, y, label, control, enabled) in [
-        (0, 4, " Открыть ", DeviceControl::Open, open),
-        (9, 4, " Подключить ", DeviceControl::Mount, mount),
-        (21, 4, " Отключить ", DeviceControl::Unmount, unmount),
-        (0, 5, " Извлечь ", DeviceControl::Eject, eject),
+    app.hits.extend(hits);
+    let line = |offset| Rect::new(inner.x, row + offset, inner.width, 1);
+    menu::heading(frame, line(4), &count, palette);
+    let [open_area, mount_area] = cells(line(5));
+    let [eject_area, unmount_area] = cells(line(6));
+    let [up, refresh, down] = cells(line(7));
+    for (area, label, control, enabled) in [
+        (open_area, "Открыть", DeviceControl::Open, open),
+        (mount_area, "Подключить", DeviceControl::Mount, mount),
+        (eject_area, "Извлечь", DeviceControl::Eject, eject),
+        (unmount_area, "Отключить", DeviceControl::Unmount, unmount),
         (
-            9,
-            5,
-            " Обновить ",
+            up,
+            "↑ Выше",
+            DeviceControl::Up,
+            !app.devices_view.rows.is_empty(),
+        ),
+        (
+            refresh,
+            "Обновить",
             DeviceControl::Refresh,
             app.devices.working.is_none(),
         ),
-        (19, 5, " ↑ ", DeviceControl::Up, true),
-        (22, 5, " ↓ ", DeviceControl::Down, true),
+        (
+            down,
+            "↓ Ниже",
+            DeviceControl::Down,
+            !app.devices_view.rows.is_empty(),
+        ),
     ] {
         button(
             app,
             frame,
-            palette,
-            Rect::new(inner.x + x, row + y, label.width() as u16, 1),
+            area,
             label,
-            control,
-            enabled,
+            Target::DeviceControl { revision, control },
+            if enabled {
+                palette.accent()
+            } else {
+                palette.muted()
+            },
         );
     }
-    frame.render_widget(
-        Paragraph::new(count).style(palette.muted()),
-        Rect::new(inner.x + 25, inner.bottom() - 1, inner.width - 25, 1),
-    );
-}
-fn button(
-    app: &mut App,
-    frame: &mut Frame,
-    palette: Palette,
-    rect: Rect,
-    label: &str,
-    control: DeviceControl,
-    enabled: bool,
-) {
-    frame.render_widget(
-        Paragraph::new(label).style(if enabled {
-            palette.accent()
-        } else {
-            palette.muted()
-        }),
-        rect,
-    );
-    hit(
-        app,
-        rect,
-        Target::DeviceControl {
-            revision: app.devices_view.revision,
-            control,
-        },
-    );
 }

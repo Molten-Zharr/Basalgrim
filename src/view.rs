@@ -1,7 +1,7 @@
 //! Shared file-view policy. Column mode fills the viewport vertically, then scrolls right.
 use serde::{Deserialize, Serialize};
 
-/// Ratatui cell geometry for one file pane. Zero is the original layout.
+/// Ratatui cell geometry for one file pane. Zero is the default zoom.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(from = "i8")]
 pub struct FileZoom(i8);
@@ -18,10 +18,28 @@ impl FileZoom {
         if next == current { self } else { Self(next) }
     }
     pub fn tile_width(self) -> usize {
-        (18 + 6 * self.0) as usize
+        if self.0 < 0 {
+            18
+        } else {
+            (30 + 6 * self.0) as usize
+        }
     }
     pub fn tile_height(self) -> usize {
-        (5 + self.0) as usize
+        if self.0 < 0 { 5 } else { (7 + self.0) as usize }
+    }
+    pub(crate) fn grid_columns(self, width: u16) -> usize {
+        // Compare the actual widths on both sides of a column breakpoint.
+        // A 44-cell pane, for instance, fits two 22-cell icons better than one
+        // stretched 44-cell tile at the default zoom.
+        let target = self.tile_width();
+        let available = usize::from(width);
+        let count = (available / target).max(1);
+        let narrower = available / (count + 1);
+        if narrower >= 18 && narrower.abs_diff(target) < (available / count).abs_diff(target) {
+            count + 1
+        } else {
+            count
+        }
     }
     pub fn row_height(self) -> usize {
         1 + self.0.max(0) as usize

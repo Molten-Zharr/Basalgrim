@@ -81,9 +81,9 @@ pub fn menu(app: &mut App, frame: &mut Frame, palette: Palette) {
     let area = frame.area();
     let rect = Rect::new(
         anchor.x.min(area.right().saturating_sub(24)),
-        anchor.y.min(area.bottom().saturating_sub(6)),
+        anchor.y.min(area.bottom().saturating_sub(8)),
         area.width.min(24),
-        area.height.min(6),
+        area.height.min(8),
     );
     app.icon_slots
         .retain(|s| s.area.intersection(rect).is_empty());
@@ -105,12 +105,15 @@ pub fn menu(app: &mut App, frame: &mut Frame, palette: Palette) {
         Some(Dialog::Edit { text, .. }) => !app.editor.selection(text).is_empty(),
         _ => false,
     };
-    for (i, command) in TextCommand::ALL
-        .into_iter()
-        .enumerate()
-        .take(usize::from(inner.height))
-    {
-        let row = Rect::new(inner.x, inner.y + i as u16, inner.width, 1);
+    let sections = TextCommand::ALL.map(|c| {
+        if c == TextCommand::SelectAll {
+            "Выделение"
+        } else {
+            "Буфер обмена"
+        }
+    });
+    let rows = menu::rows(frame, inner, &sections, palette);
+    for (i, (command, row)) in TextCommand::ALL.into_iter().zip(rows).enumerate() {
         let enabled = (selection && !app.secret_text())
             || matches!(command, TextCommand::Paste | TextCommand::SelectAll);
         frame.render_widget(

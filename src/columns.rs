@@ -19,6 +19,13 @@ pub enum Column {
     Location,
 }
 impl Column {
+    pub(crate) fn section(self) -> &'static str {
+        match self {
+            Self::Name | Self::Size | Self::Kind | Self::Extension => "Файл",
+            Self::Created | Self::Modified | Self::Accessed => "Даты",
+            Self::Permissions | Self::Owner | Self::Location => "Система",
+        }
+    }
     pub const ALL: [Self; 10] = [
         Self::Name,
         Self::Size,
@@ -50,6 +57,19 @@ impl Column {
             "Дата удаления"
         } else {
             self.label()
+        }
+    }
+    pub(crate) fn compact_label(self, trash: bool) -> &'static str {
+        match self {
+            Self::Created => "Созд.",
+            Self::Modified if trash => "Удал.",
+            Self::Modified => "Измен.",
+            Self::Accessed => "Доступ",
+            Self::Extension => "Расш.",
+            Self::Permissions => "Права",
+            Self::Owner => "Влад.",
+            Self::Location => "Путь",
+            _ => self.label(),
         }
     }
     pub fn text(self, e: &Entry) -> String {

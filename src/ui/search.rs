@@ -1,5 +1,5 @@
 use super::*;
-use ratatui::widgets::Clear;
+use crate::app::SearchScope;
 pub fn render(app: &mut App, frame: &mut Frame, palette: Palette) {
     let area = frame.area();
     let rect = Rect::new(
@@ -8,38 +8,70 @@ pub fn render(app: &mut App, frame: &mut Frame, palette: Palette) {
         area.width.min(96),
         area.height.min(28),
     );
-    app.icon_slots
-        .retain(|s| s.area.intersection(rect).is_empty());
-    app.preview_slot = None;
-    frame.render_widget(Clear, rect);
-    let block = panel(palette, " Поиск в подпапках ", true);
-    let inner = block.inner(rect);
-    frame.render_widget(block, rect);
-    app.hits.clear();
-    hit(app, area, Target::DismissMenu);
-    hit(app, rect, Target::MenuBackground);
+    let inner = menu::popup(app, frame, rect, "Поиск по имени", palette);
     if inner.height < 9 || inner.width < 28 {
         return;
     }
-    let root = app
-        .search
-        .as_ref()
-        .map(|s| fs::clean(&s.owner.cwd.to_string_lossy()))
-        .unwrap_or_default();
+    let Some(view) = &app.search else { return };
+    let scope = view.scope;
+    let generation = view.generation;
+    let root = fs::clean(&view.root.to_string_lossy());
+    let row = |y| Rect::new(inner.x, y, inner.width, 1);
+    let compact = inner.width < 55;
+    let labels = if compact {
+        ["Везде", "Домашняя", "Текущая"]
+    } else {
+        ["Весь компьютер", "Домашняя папка", "Текущая папка"]
+    };
+    for ((area, item), label) in cells::<3>(row(inner.y))
+        .into_iter()
+        .zip(SearchScope::ALL)
+        .zip(labels)
+    {
+        let available = item != SearchScope::Current || app.filter_deep_allowed(app.active);
+        let style = if item == scope {
+            palette.selection()
+        } else if available {
+            palette.accent()
+        } else {
+            palette.muted()
+        };
+        button(
+            app,
+            frame,
+            area,
+            label,
+            Target::SearchScope(generation, item),
+            style,
+        );
+    }
+    let hint = if compact {
+        ""
+    } else {
+        "  ·  Tab меняет область"
+    };
+    let root = files::shorten_name(
+        &root,
+        usize::from(inner.width).saturating_sub(hint.width() + 1),
+    );
     frame.render_widget(
-        Paragraph::new(root).style(palette.muted()),
-        Rect::new(inner.x, inner.y, inner.width, 1),
+        Paragraph::new(format!(" {root}{hint}")).style(palette.muted()),
+        row(inner.y + 1),
+    );
+    frame.render_widget(
+        Paragraph::new(" Имя: ").style(palette.text()),
+        row(inner.y + 2),
     );
     super::text_edit::field(
         app,
         frame,
-        Rect::new(inner.x, inner.y + 1, inner.width, 1),
+        Rect::new(inner.x + 6, inner.y + 2, inner.width - 7, 1),
         palette,
     );
     let Some(view) = &mut app.search else {
         return;
     };
-    view.page = usize::from(inner.height - 7);
+    view.page = usize::from(inner.height - 8);
     view.selected = view
         .selected
         .min(view.worker.results.total.saturating_sub(1));
@@ -51,8 +83,16 @@ pub fn render(app: &mut App, frame: &mut Frame, palette: Palette) {
     }
     view.worker.request_page(view.offset);
     let result = &view.worker.results;
-    let status = if view.query.trim().is_empty() {
+    let query = !view.query.trim().is_empty();
+    let status = if !query {
         "Введите часть имени".into()
+    } else if result.done
+        && result.total == 0
+        && result.failure.is_none()
+        && !result.stopped
+        && result.errors == 0
+    {
+        "Совпадений нет".into()
     } else if inner.width < 60 {
         format!("{} · найдено {}", result.status(), result.total)
     } else {
@@ -65,22 +105,23 @@ pub fn render(app: &mut App, frame: &mut Frame, palette: Palette) {
     };
     frame.render_widget(
         Paragraph::new(status).style(palette.text()),
-        Rect::new(inner.x, inner.y + 2, inner.width, 1),
+        row(inner.y + 3),
     );
     let details = result.failure.clone().unwrap_or_else(|| {
-        format!(
-            "Ошибок: {} · скрытые {}",
-            result.errors,
-            if app.settings.hidden {
-                "включены"
-            } else {
-                "исключены"
-            }
-        )
+        let hidden = if app.settings.hidden {
+            "Со скрытыми"
+        } else {
+            "Без скрытых"
+        };
+        if result.errors == 0 {
+            hidden.to_owned()
+        } else {
+            format!("Пропущено {} · {hidden}", result.errors)
+        }
     });
     frame.render_widget(
         Paragraph::new(details).style(palette.muted()),
-        Rect::new(inner.x, inner.y + 3, inner.width, 1),
+        row(inner.y + 4),
     );
     let mut hits = Vec::new();
     for (index, path) in result
@@ -90,18 +131,13 @@ pub fn render(app: &mut App, frame: &mut Frame, palette: Palette) {
         .map(|(index, path)| (result.offset + index, path))
         .filter(|(index, _)| *index >= view.offset && *index < view.offset + view.page)
     {
-        let line = Rect::new(
-            inner.x,
-            inner.y + 4 + (index - view.offset) as u16,
-            inner.width,
-            1,
-        );
-        let text = fs::clean(
-            &path
-                .strip_prefix(&view.owner.cwd)
-                .unwrap_or(path)
-                .to_string_lossy(),
-        );
+        let line = row(inner.y + 5 + (index - view.offset) as u16);
+        let visible = if scope == SearchScope::Computer {
+            path
+        } else {
+            path.strip_prefix(&view.root).unwrap_or(path)
+        };
+        let text = fs::clean(&visible.to_string_lossy());
         frame.render_widget(
             Paragraph::new(format!(
                 "{} {}",
@@ -109,65 +145,62 @@ pub fn render(app: &mut App, frame: &mut Frame, palette: Palette) {
                 super::files::shorten_name(&text, usize::from(inner.width.saturating_sub(2)))
             ))
             .style(if index == view.selected {
-                palette.accent()
+                palette.selection()
             } else {
                 palette.text()
             }),
             line,
         );
-        hits.push((line, Target::SearchOpen(view.worker.id, index)));
+        hits.push((line, Target::SearchOpen(generation, index)));
     }
     let index = view.selected;
-    let id = view.worker.id;
     let page = view.page as isize;
+    let available = result.path(index).is_some();
+    let running = !result.done;
     app.hits.extend(hits);
-    let retry = Rect::new(inner.x + 16, inner.bottom() - 3, inner.width - 16, 1);
-    frame.render_widget(
-        Paragraph::new("Повторить F5").style(palette.accent()),
-        retry,
-    );
-    hit(app, retry, Target::SearchRetry);
-    for (x, y, w, text, target) in [
+    for (area, (text, target)) in cells::<3>(row(inner.bottom() - 3)).into_iter().zip([
+        ("↑ Выше", Target::SearchMove(-page)),
+        ("↓ Ниже", Target::SearchMove(page)),
+        ("В конец", Target::SearchMove(isize::MAX)),
+    ]) {
+        button(
+            app,
+            frame,
+            area,
+            text,
+            target,
+            if available {
+                palette.accent()
+            } else {
+                palette.muted()
+            },
+        );
+    }
+    let [retry, stop] = cells(row(inner.bottom() - 2));
+    let [open, close] = cells(row(inner.bottom() - 1));
+    for (area, text, target, enabled) in [
+        (retry, "Повторить F5", Target::SearchRetry, query),
+        (stop, "Стоп", Target::SearchStop, running),
         (
-            inner.x,
-            inner.bottom() - 3,
-            8,
-            " ↑ ",
-            Target::SearchMove(-page),
+            open,
+            "Перейти · Enter",
+            Target::SearchOpen(generation, index),
+            available,
         ),
-        (
-            inner.x + 8,
-            inner.bottom() - 3,
-            8,
-            " ↓ ",
-            Target::SearchMove(page),
-        ),
-        (
-            inner.x,
-            inner.bottom() - 2,
-            19,
-            " Перейти · Enter",
-            Target::SearchOpen(id, index),
-        ),
-        (
-            inner.x + 19,
-            inner.bottom() - 2,
-            inner.width - 19,
-            " В конец",
-            Target::SearchMove(isize::MAX),
-        ),
-        (inner.x, inner.bottom() - 1, 14, " Стоп", Target::SearchStop),
-        (
-            inner.x + 14,
-            inner.bottom() - 1,
-            inner.width - 14,
-            " Закрыть · Esc",
-            Target::Cancel,
-        ),
+        (close, "Закрыть · Esc", Target::Cancel, true),
     ] {
-        let r = Rect::new(x, y, w, 1);
-        frame.render_widget(Paragraph::new(text).style(palette.accent()), r);
-        hit(app, r, target);
+        button(
+            app,
+            frame,
+            area,
+            text,
+            target,
+            if enabled {
+                palette.accent()
+            } else {
+                palette.muted()
+            },
+        );
     }
     super::text_edit::menu(app, frame, palette);
 }

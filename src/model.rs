@@ -35,6 +35,8 @@ pub struct Tab {
     pub(crate) range: RangeSelection,
     pub filter: String,
     pub filter_options: crate::filter::Options,
+    // Archive panes are flat. Keep the tab's normal depth, including unlimited.
+    archive_depth: Option<Option<u8>>,
     pub filter_run: Option<crate::filter::Run>,
     pub(crate) revealed: BTreeSet<PathBuf>,
     pub sort: Sort,
@@ -78,6 +80,7 @@ impl Tab {
             range: RangeSelection::default(),
             filter: String::new(),
             filter_options: Default::default(),
+            archive_depth: None,
             filter_run: None,
             revealed: BTreeSet::new(),
             sort: Sort::Name,
@@ -96,7 +99,22 @@ impl Tab {
         }
     }
     pub fn filtered(&self) -> bool {
-        self.filter_options.active(&self.filter)
+        self.filter_run.is_some() || self.filter_options.active(&self.filter)
+    }
+    pub(crate) fn reset_filter_terms(&mut self) {
+        self.filter.clear();
+        self.filter_options = crate::filter::Options {
+            depth: self.filter_options.depth,
+            ..Default::default()
+        };
+    }
+    pub(crate) fn sync_archive_depth(&mut self) {
+        if self.archive.is_some() {
+            self.archive_depth.get_or_insert(self.filter_options.depth);
+            self.filter_options.depth = Some(0);
+        } else if let Some(depth) = self.archive_depth.take() {
+            self.filter_options.depth = depth;
+        }
     }
     pub fn entry_height(&self) -> usize {
         if self.filtered() { 2 } else { 1 }
@@ -283,7 +301,7 @@ impl Tab {
             .get(self.offset)
             .map(|&i| self.entries[i].path.clone());
         let selected = self.entry().map(|e| e.path.clone());
-        let filtering = self.filter_options.active(&self.filter);
+        let filtering = self.filtered();
         let tree = self.tree.is_some() && !filtering;
         if let Some(tree) = &mut self.tree {
             self.entries = if filtering {

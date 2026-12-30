@@ -17,7 +17,41 @@ mod watch;
 pub type DirectoryResult = Result<crate::archive::Directory, String>;
 type Archive = Option<Arc<crate::archive::Catalog>>;
 
+enum ScanKind {
+    Directory(Archive),
+    Tree(Archive),
+    Address,
+}
+
+// Archive roots and virtual paths stay on the ordinary, read-only directory scanner.
+fn address_is_file(path: &std::path::Path) -> Result<bool, String> {
+    use std::io::ErrorKind;
+    match std::fs::metadata(path) {
+        Ok(m) if m.is_dir() => Ok(false),
+        Ok(m) if m.is_file() => Ok(crate::archive::Format::of(path).is_none() || path.is_symlink()),
+        Ok(_) => Err("Укажите обычный файл или папку".into()),
+        Err(e) => match e.kind() {
+            ErrorKind::NotFound => Err("Файл или папка не найдены".into()),
+            ErrorKind::PermissionDenied => Err("Нет доступа к файлу или папке".into()),
+            ErrorKind::NotADirectory
+                if path
+                    .ancestors()
+                    .any(|p| crate::archive::Format::of(p).is_some()) =>
+            {
+                Ok(false)
+            }
+            ErrorKind::NotADirectory => Err("Часть пути указывает на файл вместо папки".into()),
+            _ => Err(format!("Не удалось открыть путь: {e}")),
+        },
+    }
+}
+
 pub enum Event {
+    Address {
+        token: u64,
+        path: PathBuf,
+        file: Result<bool, String>,
+    },
     Appearance {
         token: u64,
         result: Result<crate::appearance::Outcome, String>,
@@ -82,7 +116,7 @@ pub struct Worker {
     extension_catalog: Arc<Mutex<crate::extensions::Catalog>>,
     rename_previews: Sender<(u64, Arc<Vec<PathBuf>>, String, Cancellation)>,
     trash: Sender<(u64, Option<Vec<crate::trash::Root>>, Cancellation)>,
-    scans: Sender<(u64, PathBuf, Archive, Cancellation, bool)>,
+    scans: Sender<(u64, PathBuf, ScanKind, Cancellation)>,
     previews: Sender<(u64, PathBuf, bool, Archive, Cancellation)>,
     tasks: Option<Sender<Task>>,
     task_thread: Option<thread::JoinHandle<()>>,
@@ -176,13 +210,26 @@ impl Worker {
                 }
             }
         });
-        let (scans, rx) = mpsc::channel::<(u64, PathBuf, Archive, Cancellation, bool)>();
+        let (scans, rx) = mpsc::channel::<(u64, PathBuf, ScanKind, Cancellation)>();
         let result = send.clone();
         thread::spawn(move || {
-            for (token, path, archive, cancellation, tree) in rx {
+            for (token, path, kind, cancellation) in rx {
                 if cancellation.is_cancelled() {
                     continue;
                 }
+                let (archive, tree) = match kind {
+                    ScanKind::Directory(archive) => (archive, false),
+                    ScanKind::Tree(archive) => (archive, true),
+                    ScanKind::Address => {
+                        let file = address_is_file(&path);
+                        if !cancellation.is_cancelled()
+                            && result.send(Event::Address { token, path, file }).is_err()
+                        {
+                            break;
+                        }
+                        continue;
+                    }
+                };
                 let read = (|| -> anyhow::Result<_> {
                     if tree && archive.is_none() {
                         return Ok(
@@ -529,7 +576,14 @@ impl Worker {
         archive: Archive,
         cancellation: Cancellation,
     ) {
-        let _ = self.scans.send((token, path, archive, cancellation, true));
+        let _ = self
+            .scans
+            .send((token, path, ScanKind::Tree(archive), cancellation));
+    }
+    pub(crate) fn resolve_address(&self, token: u64, path: PathBuf, cancel: Cancellation) -> bool {
+        self.scans
+            .send((token, path, ScanKind::Address, cancel))
+            .is_ok()
     }
     pub fn scan(&self, token: u64, path: PathBuf, cancellation: Cancellation) {
         self.scan_archive(token, path, None, cancellation);
@@ -549,7 +603,9 @@ impl Worker {
         archive: Archive,
         cancellation: Cancellation,
     ) {
-        let _ = self.scans.send((token, path, archive, cancellation, false));
+        let _ = self
+            .scans
+            .send((token, path, ScanKind::Directory(archive), cancellation));
     }
     pub fn rename_preview(
         &self,

@@ -23,6 +23,56 @@ pub struct CommandItem {
     pub enabled: bool,
 }
 
+impl CommandItem {
+    pub(crate) fn section(&self, context: MenuContext) -> &'static str {
+        use Action::*;
+        if context == MenuContext::Entries {
+            return match self.action {
+                Open | OpenWith | Properties | FolderSize => "Открытие и сведения",
+                Copy | Cut | CopyToOtherPane | MoveToOtherPane => "Копирование и перенос",
+                Rename | Duplicate | Trash => "Изменение",
+                _ => "Другие действия",
+            };
+        }
+        if context == MenuContext::Directory {
+            return match self.action {
+                NewFolder | NewFile | Paste => "Создание",
+                Properties | FolderSize | CopyPath | Bookmark | Places => "Текущая папка",
+                Sort | View | Grouping | Hidden | Refresh => "Отображение",
+                Search | SelectAll => "Фильтр и выбор",
+                _ => "Инструменты",
+            };
+        }
+        if context == MenuContext::Trash {
+            return if self.action == DeleteTrash {
+                "Удаление"
+            } else {
+                "Восстановление"
+            };
+        }
+        match self.action {
+            Palette | Search | GlobalSearch | Mark | SelectAll => "Поиск и выбор",
+            Open | OpenWith | Properties | FolderSize => "Открытие и сведения",
+            NewFolder | NewFile | Rename | Duplicate => "Создание и правка",
+            Copy | Cut | Paste | CopyToOtherPane | MoveToOtherPane => "Копирование и перенос",
+            ArchiveCreate | ArchiveExtract => "Архивы",
+            Trash | TrashView | DeleteTrash | EmptyTrash | RestoreTrash | RestoreTrashHere => {
+                "Корзина"
+            }
+            Sort | View | Grid | Grouping | Hidden | Refresh | Preview | Dual => "Отображение",
+            Path | CopyPath | Back | Forward | Parent | Home | NewTab | CloseTab | NextTab
+            | NextPane => "Навигация",
+            Places | Bookmark | Favorites | Recent | Favorite | Unfavorite | Devices | Network => {
+                "Места"
+            }
+            Operations | HistoryStorage | Undo | Redo | CancelOperation => "Операции и история",
+            ZoomIn | ZoomOut | FontLarger | FontSmaller => "Масштаб",
+            Extensions | ExtensionCommands | Terminal => "Инструменты",
+            Settings | Help | Quit | Commands => "Приложение",
+        }
+    }
+}
+
 impl App {
     pub fn command_items(&self) -> Vec<CommandItem> {
         use Action::*;
@@ -35,8 +85,8 @@ impl App {
                 &[Open, OpenWith, Properties, ArchiveExtract]
             }
             MenuContext::Directory if self.in_archive() => &[
-                ArchiveExtract,
                 Properties,
+                CopyPath,
                 Sort,
                 View,
                 Grouping,
@@ -44,48 +94,51 @@ impl App {
                 Refresh,
                 Search,
                 SelectAll,
-                CopyPath,
+                ArchiveExtract,
             ],
             MenuContext::Trash => &[RestoreTrash, RestoreTrashHere, DeleteTrash],
-            MenuContext::TrashBackground => &[EmptyTrash, Sort, View, Grouping, Refresh],
+            MenuContext::TrashBackground => &[Sort, View, Grouping, Refresh, EmptyTrash],
             MenuContext::All if self.in_trash() => &[
                 Palette,
+                GlobalSearch,
+                Search,
+                SelectAll,
+                Sort,
+                Refresh,
                 RestoreTrash,
                 RestoreTrashHere,
                 DeleteTrash,
                 EmptyTrash,
-                SelectAll,
-                Search,
-                Sort,
-                Refresh,
                 Operations,
                 HistoryStorage,
             ],
             MenuContext::Entries => &[
-                ExtensionCommands,
                 Open,
                 OpenWith,
                 Properties,
+                FolderSize,
                 Copy,
                 Cut,
-                Rename,
-                Duplicate,
                 CopyToOtherPane,
                 MoveToOtherPane,
-                FolderSize,
-                Trash,
                 ArchiveCreate,
                 ArchiveExtract,
                 Favorite,
                 Unfavorite,
+                ExtensionCommands,
+                Rename,
+                Duplicate,
+                Trash,
             ],
             MenuContext::Directory => &[
-                ExtensionCommands,
-                NewFile,
                 NewFolder,
+                NewFile,
                 Paste,
                 Properties,
                 FolderSize,
+                CopyPath,
+                Bookmark,
+                Places,
                 Sort,
                 View,
                 Grouping,
@@ -93,64 +146,48 @@ impl App {
                 Refresh,
                 Search,
                 SelectAll,
-                CopyPath,
-                Bookmark,
-                Places,
+                ExtensionCommands,
             ],
             MenuContext::All => &[
-                Extensions,
-                ExtensionCommands,
                 Palette,
+                GlobalSearch,
+                Search,
+                Mark,
+                SelectAll,
                 Open,
                 OpenWith,
                 Properties,
-                ArchiveCreate,
-                ArchiveExtract,
-                Mark,
-                SelectAll,
+                FolderSize,
+                NewFolder,
+                NewFile,
+                Rename,
+                Duplicate,
                 Copy,
                 Cut,
                 Paste,
-                Rename,
-                Trash,
-                TrashView,
-                NewFolder,
-                NewFile,
                 CopyToOtherPane,
                 MoveToOtherPane,
-                Duplicate,
-                Operations,
-                HistoryStorage,
-                Undo,
-                Redo,
-                CancelOperation,
+                ArchiveCreate,
+                ArchiveExtract,
+                Trash,
+                TrashView,
+                Sort,
+                View,
+                Grouping,
+                Hidden,
+                Refresh,
+                Preview,
+                Dual,
                 NewTab,
                 CloseTab,
                 NextTab,
                 NextPane,
                 Path,
                 CopyPath,
-                Search,
-                Refresh,
-                View,
-                Grouping,
-                Dual,
-                Preview,
-                Terminal,
-                FolderSize,
-                Hidden,
-                Sort,
                 Back,
                 Forward,
                 Parent,
                 Home,
-                ZoomIn,
-                ZoomOut,
-                FontLarger,
-                FontSmaller,
-                Settings,
-                Help,
-                Quit,
                 Places,
                 Bookmark,
                 Favorites,
@@ -159,6 +196,21 @@ impl App {
                 Unfavorite,
                 Devices,
                 Network,
+                Operations,
+                Undo,
+                Redo,
+                CancelOperation,
+                HistoryStorage,
+                ZoomIn,
+                ZoomOut,
+                FontLarger,
+                FontSmaller,
+                Terminal,
+                Extensions,
+                ExtensionCommands,
+                Settings,
+                Help,
+                Quit,
             ],
         };
         actions
@@ -349,7 +401,7 @@ impl App {
             menu.offset = menu
                 .offset
                 .saturating_add_signed(delta)
-                .min(count.saturating_sub(menu.capacity));
+                .min(count.saturating_sub(1));
             menu.selected = menu.selected.clamp(
                 menu.offset,
                 (menu.offset + menu.capacity).min(count).saturating_sub(1),

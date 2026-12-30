@@ -48,6 +48,11 @@ struct Request {
     order: Option<(crate::fs::Sort, crate::grouping::Grouping)>,
     cancel: Cancellation,
 }
+impl Request {
+    fn whole_computer(&self) -> bool {
+        self.order.is_none() && self.root == Path::new("/")
+    }
+}
 enum Command {
     Start(Request),
     Clear,
@@ -88,6 +93,9 @@ impl Run {
         if let Some((sort, group)) = request.order {
             let direction = |descending| if descending { "DESC" } else { "ASC" };
             db.execute_batch(&format!("CREATE INDEX hit_order ON hits(gkey IS NULL,gkey {},isdir DESC,skey IS NULL,skey {},name,path)", direction(group.descending), direction(sort.field().1)))?;
+        } else if request.whole_computer() {
+            // A bind mount can point back into an already visited directory.
+            db.execute_batch("CREATE TABLE visited (device INTEGER, inode INTEGER, PRIMARY KEY (device, inode)) WITHOUT ROWID")?;
         }
         Ok(Self {
             db,
@@ -137,6 +145,21 @@ impl Run {
                     Ok((fd, read))
                 }) {
                     Ok((fd, read)) => {
+                        if self.request.whole_computer() {
+                            use std::os::unix::fs::MetadataExt;
+                            let Ok(metadata) = fd.metadata() else {
+                                self.results.errors += 1;
+                                continue;
+                            };
+                            if self
+                                .db
+                                .prepare_cached("INSERT OR IGNORE INTO visited VALUES (?1,?2)")?
+                                .execute(params![metadata.dev() as i64, metadata.ino() as i64])?
+                                == 0
+                            {
+                                continue;
+                            }
+                        }
                         self.directory = Some(read);
                         self.directory_fd = Some(fd);
                     }
@@ -168,7 +191,8 @@ impl Run {
                     continue;
                 }
             };
-            let directory = kind.is_dir() || (kind.is_symlink() && entry.path().is_dir());
+            let directory = kind.is_dir()
+                || (self.request.order.is_some() && kind.is_symlink() && entry.path().is_dir());
             if self.request.options.matches_name(
                 &name.to_string_lossy(),
                 directory,
@@ -199,6 +223,8 @@ impl Run {
                 }
             }
             if kind.is_dir()
+                && !(self.request.whole_computer()
+                    && matches!(path.to_str(), Some("/dev" | "/proc" | "/sys")))
                 && self
                     .request
                     .options

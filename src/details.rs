@@ -512,11 +512,7 @@ fn run(rx: mpsc::Receiver<Job>, out: mpsc::Sender<Event>, stopped: Cancellation)
                     };
                     archive::check(&cancel)?;
                     archive::check(&stopped)?;
-                    app.info
-                        .launch(
-                            &[gio::File::for_path(&path)],
-                            None::<&gio::AppLaunchContext>,
-                        )
+                    crate::fs::launch_viewer(&app.info, gio::File::for_path(&path))
                         .context("Не удалось запустить выбранную программу")?;
                     Ok(())
                 })()

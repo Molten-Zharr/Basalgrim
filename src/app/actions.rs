@@ -98,6 +98,17 @@ impl App {
             Action::Palette => self.open_palette(),
             Action::Grouping | Action::Sort => {
                 let anchor = self.hits.iter().find_map(|(r, target)| {
+                    if action == Action::Sort
+                        && let Target::PaneSort {
+                            owner,
+                            control: SortControl::Choose(anchor),
+                            ..
+                        } = target
+                        && owner.owner.pane == self.active
+                        && owner.valid(self)
+                    {
+                        return Some(*anchor);
+                    }
                     matches!(target, Target::Action(a) if *a == action)
                         .then(|| Position::new(r.x, r.bottom()))
                 });
@@ -151,6 +162,7 @@ impl App {
                 self.preview_path = None;
                 self.refresh();
             }
+            Action::GlobalSearch => self.open_search(SearchScope::Computer, String::new()),
             Action::Search => {
                 let text = self.tab().filter.clone();
                 let len = text.len();
@@ -375,6 +387,7 @@ impl App {
         self.update_preview();
     }
     pub fn cancel_dialog(&mut self) {
+        self.address = None;
         if matches!(
             self.dialog,
             Some(
@@ -536,6 +549,15 @@ impl App {
             return;
         }
         self.validate_editor();
+        if let Some(Dialog::Edit {
+            kind: EditKind::Path(original),
+            text,
+            ..
+        }) = &self.dialog
+        {
+            self.submit_address(original.clone(), text.clone());
+            return;
+        }
         if self.recursive_editing() {
             let index = self.search.as_ref().map_or(0, |s| s.selected);
             self.search_open(index);
@@ -662,33 +684,7 @@ impl App {
                     EditKind::Search { .. }
                     | EditKind::TrashSearch { .. }
                     | EditKind::FilterExtension { .. } => {}
-                    EditKind::Path(original) => {
-                        if text == "trash:///" {
-                            self.open_trash(None);
-                            return;
-                        }
-                        if text.contains("://") {
-                            self.connect_address(text);
-                            return;
-                        }
-                        let path = if text == original.to_string_lossy() {
-                            original
-                        } else if text == "~" {
-                            self.home().to_path_buf()
-                        } else if let Some(rest) = text.strip_prefix("~/") {
-                            self.home().join(rest)
-                        } else {
-                            let path = PathBuf::from(text);
-                            if path.is_absolute() {
-                                path
-                            } else {
-                                self.tab().cwd.join(path)
-                            }
-                        };
-                        if self.in_trash() || self.tab().cwd != path {
-                            self.navigate(path, true);
-                        }
-                    }
+                    EditKind::Path(_) => unreachable!(),
                     EditKind::Folder | EditKind::File => self.start_operation(Operation::Create {
                         parent: self.tab().cwd.clone(),
                         name: text,

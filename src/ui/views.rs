@@ -1,6 +1,6 @@
 use super::*;
 use crate::{app::Dialog, view::ViewMode};
-use ratatui::widgets::{Clear, Wrap};
+use ratatui::widgets::Wrap;
 pub fn render(app: &mut App, frame: &mut Frame, palette: Palette) {
     let Some(Dialog::View(menu)) = &app.dialog else {
         return;
@@ -14,27 +14,13 @@ pub fn render(app: &mut App, frame: &mut Frame, palette: Palette) {
         screen.width.min(50),
         screen.height.min(12),
     );
-    app.hits.clear();
-    app.icon_slots
-        .retain(|s| s.area.intersection(area).is_empty());
-    if app
-        .preview_slot
-        .as_ref()
-        .is_some_and(|s| !s.area.intersection(area).is_empty())
-    {
-        app.preview_slot = None;
-    }
-    hit(app, screen, Target::DismissMenu);
-    hit(app, area, Target::MenuBackground);
-    frame.render_widget(Clear, area);
-    let block = panel(palette, " Вид файлов ", true);
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
+    let inner = menu::popup(app, frame, area, "Вид файлов", palette);
     if inner.width < 12 || inner.height < 8 {
         return;
     }
-    for (i, mode) in ViewMode::ALL.into_iter().enumerate() {
-        let r = Rect::new(inner.x, inner.y + i as u16, inner.width, 1);
+    let sections = ["Режим просмотра"; 4];
+    let rows = menu::rows(frame, inner, &sections, palette);
+    for (i, (mode, r)) in ViewMode::ALL.into_iter().zip(rows).enumerate() {
         frame.render_widget(
             Paragraph::new(format!(
                 " {} {}",
@@ -54,8 +40,14 @@ pub fn render(app: &mut App, frame: &mut Frame, palette: Palette) {
         );
         hit(app, r, Target::ViewChoose { token, mode });
     }
-    let y = inner.y + 5;
-    let label = format!("Столбцов: {}", app.settings.view_columns);
+    menu::heading(
+        frame,
+        Rect::new(inner.x, inner.y + 5, inner.width, 1),
+        "Столбцы",
+        palette,
+    );
+    let y = inner.y + 6;
+    let label = format!(" Количество: {}", app.settings.view_columns);
     frame.render_widget(
         Paragraph::new(label).style(palette.muted()),
         Rect::new(inner.x, y, inner.width.saturating_sub(10), 1),
@@ -79,7 +71,4 @@ pub fn render(app: &mut App, frame: &mut Frame, palette: Palette) {
             inner.height.saturating_sub(7),
         ),
     );
-    let close = Rect::new(area.right().saturating_sub(4), area.y, 3, 1);
-    frame.render_widget(Paragraph::new(" × ").style(palette.accent()), close);
-    hit(app, close, Target::Cancel);
 }

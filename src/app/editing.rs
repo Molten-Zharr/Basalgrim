@@ -4,6 +4,12 @@ use crate::{
     text_edit::TextEdit,
 };
 
+pub(super) struct PendingPaste {
+    pub(super) id: u64,
+    revision: u64,
+    submit_address: Option<FilterOwner>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TextCommand {
     Cut,
@@ -51,12 +57,16 @@ impl App {
             || self.text_active()
                 && self
                     .text_paste
-                    .is_some_and(|(_, revision)| revision == self.editor.revision)
+                    .as_ref()
+                    .is_some_and(|paste| paste.revision == self.editor.revision)
     }
     pub fn take_text_paste_fallback(&mut self) -> Option<u64> {
         self.text_paste_fallback.take().filter(|id| {
             (self.text_paste_pending()
-                && self.text_paste.is_some_and(|(current, _)| current == *id))
+                && self
+                    .text_paste
+                    .as_ref()
+                    .is_some_and(|paste| paste.id == *id))
                 || (self.terminal_focused()
                     && self.terminal.paste.is_some_and(|(current, revision)| {
                         current == *id && revision == self.terminal.revision
@@ -65,12 +75,29 @@ impl App {
     }
     pub(super) fn request_text_paste(&mut self) {
         let id = self.token();
-        self.text_paste = Some((id, self.editor.revision));
+        self.address = None;
+        self.text_paste = Some(PendingPaste {
+            id,
+            revision: self.editor.revision,
+            submit_address: None,
+        });
         if self.native_text_paste() {
             self.queue_text_read(id);
         } else {
             self.text_paste_fallback = Some(id);
         }
+    }
+    // Ctrl+V and Enter can arrive in the same frame, before the clipboard worker replies.
+    pub(super) fn submit_after_paste(&mut self) -> bool {
+        if !self.text_paste_pending() {
+            return false;
+        }
+        let owner = FilterOwner::current(self, self.active);
+        let Some(paste) = &mut self.text_paste else {
+            return false;
+        };
+        paste.submit_address = Some(owner);
+        true
     }
     pub fn finish_text_paste(&mut self, id: u64, result: Result<String, String>) {
         if self
@@ -81,19 +108,33 @@ impl App {
             self.finish_terminal_paste(id, result);
             return;
         }
-        let Some((current, revision)) = self.text_paste else {
-            return;
-        };
-        if current != id {
+        if self.text_paste.as_ref().is_none_or(|paste| paste.id != id) {
             return;
         }
-        self.text_paste = None;
+        let paste = self.text_paste.take().unwrap();
         self.text_paste_fallback = None;
-        if !self.text_active() || revision != self.editor.revision {
+        if !self.text_active() || paste.revision != self.editor.revision {
             return;
         }
         match result {
-            Ok(text) => self.insert_text(&text),
+            Ok(text) => {
+                self.insert_text(&text);
+                if let Some(owner) = paste.submit_address
+                    && self.editor.revision != paste.revision
+                    && self.editor_menu.is_none()
+                    && owner.owner.pane == self.active
+                    && owner.valid(self)
+                    && matches!(
+                        self.dialog,
+                        Some(Dialog::Edit {
+                            kind: EditKind::Path(_),
+                            ..
+                        })
+                    )
+                {
+                    self.confirm_dialog();
+                }
+            }
             Err(error) => self.message(error, true),
         }
     }
@@ -106,8 +147,8 @@ impl App {
             }
             return;
         }
-        if let Some((id, _)) = self.text_paste {
-            self.finish_text_paste(id, Ok(text));
+        if let Some(paste) = &self.text_paste {
+            self.finish_text_paste(paste.id, Ok(text));
         } else if self.text_active() {
             self.insert_text(&text);
         }
@@ -116,7 +157,8 @@ impl App {
         if matches!(
             self.dialog,
             Some(Dialog::Edit {
-                kind: EditKind::Rename(_)
+                kind: EditKind::Path(_)
+                    | EditKind::Rename(_)
                     | EditKind::BatchRename
                     | EditKind::Search { .. }
                     | EditKind::TrashSearch { .. }
@@ -129,10 +171,7 @@ impl App {
             .is_none_or(|owner| !owner.valid(self) || owner.pane != self.active)
         {
             self.cancel_dialog();
-            self.message(
-                "Переименование отменено: папка или вкладка изменились",
-                true,
-            );
+            self.message("Ввод отменен, папка или вкладка изменилась", true);
         }
         if !self.text_active() {
             self.editor_menu = None;
@@ -321,6 +360,19 @@ impl App {
             return true;
         }
         if self.recursive_editing() && !press.ctrl && !press.alt {
+            if press.key == Key::Tab {
+                if let Some(view) = &self.search {
+                    let scopes = &SearchScope::ALL[..if self.filter_deep_allowed(self.active) {
+                        3
+                    } else {
+                        2
+                    }];
+                    let index = scopes.iter().position(|s| *s == view.scope).unwrap_or(0);
+                    let step = if press.shift { scopes.len() - 1 } else { 1 };
+                    self.set_search_scope(view.generation, scopes[(index + step) % scopes.len()]);
+                }
+                return true;
+            }
             let page = self.search.as_ref().map_or(1, |s| s.page) as isize;
             let delta = match press.key {
                 Key::Up => Some(-1),
@@ -334,10 +386,7 @@ impl App {
                 return true;
             }
             if press.key == Key::F(5) {
-                if let Some(view) = &mut self.search {
-                    view.query.clear();
-                }
-                self.update_recursive_search();
+                self.restart_search();
                 return true;
             }
         }

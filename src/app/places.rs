@@ -300,11 +300,7 @@ impl App {
                 Ok(directory) => {
                     self.dialog = None;
                     if open.reveal {
-                        if let Some(parent) = open.path.parent() {
-                            self.navigate(parent.into(), true);
-                            self.tab_mut().filter.clear();
-                            self.search_focus = Some((self.tab().request, open.path));
-                        }
+                        self.reveal_path(&open.path, false);
                     } else if directory || crate::archive::Format::of(&open.path).is_some() {
                         self.navigate(open.path, true);
                     } else {

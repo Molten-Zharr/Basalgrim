@@ -143,31 +143,32 @@ impl App {
             Input::Text(text) | Input::Paste(text) => self.insert_text(&text),
             Input::Key(key) => self.key(key),
             Input::SecondaryClick { .. }
-                if matches!(
-                    self.dialog,
-                    Some(
-                        Dialog::Commands(_)
-                            | Dialog::Paths(_)
-                            | Dialog::Edit {
-                                kind: EditKind::Path(_),
-                                ..
-                            }
-                    )
-                ) =>
+                if matches!(self.dialog, Some(Dialog::Commands(_) | Dialog::Paths(_))) =>
             {
-                self.dialog = None;
+                self.cancel_dialog();
             }
             Input::SecondaryClick { x, y } if self.text_active() => {
                 let point = Position::new(x, y);
-                if self
+                if self.editor_menu.is_some() {
+                    self.editor_menu = None;
+                } else if self
                     .hits
                     .iter()
                     .rev()
                     .find(|(r, _)| r.contains(point))
                     .is_some_and(|(_, t)| matches!(t, Target::TextSelect { .. }))
                 {
+                    self.address = None;
                     self.editor_drag = None;
                     self.editor_menu = Some((point, 0));
+                } else if matches!(
+                    self.dialog,
+                    Some(Dialog::Edit {
+                        kind: EditKind::Path(_),
+                        ..
+                    })
+                ) {
+                    self.cancel_dialog();
                 }
             }
             Input::SecondaryClick { x, y } if self.dialog.is_none() => {
@@ -247,6 +248,11 @@ impl App {
                         path,
                     }) => self.toggle_tree(owner, request, revision, path),
                     Some(Target::FieldMenuRow { token, row }) => self.choose_field_row(token, row),
+                    Some(Target::PaneSort {
+                        owner,
+                        sort,
+                        control,
+                    }) => self.pane_sort(owner, sort, control),
                     Some(Target::ViewChoose { token, mode }) => {
                         self.view_control(token, Some(mode), 0)
                     }
@@ -396,20 +402,20 @@ impl App {
                     {
                         self.begin_recursive_search()
                     }
-                    Some(Target::SearchRetry) => {
-                        if let Some(view) = &mut self.search {
-                            view.query.clear();
-                        }
-                        self.update_recursive_search();
+                    Some(Target::SearchScope(generation, scope)) => {
+                        self.set_search_scope(generation, scope)
                     }
+                    Some(Target::SearchRetry) => self.restart_search(),
                     Some(Target::SearchStop) => {
-                        if let Some(view) = &mut self.search {
+                        if let Some(view) = &mut self.search
+                            && !view.worker.results.done
+                        {
                             view.worker.stop();
                         }
                     }
                     Some(Target::SearchMove(delta)) => self.search_move(delta),
                     Some(Target::SearchOpen(id, index)) => {
-                        if self.search.as_ref().is_some_and(|s| s.worker.id == id) {
+                        if self.search.as_ref().is_some_and(|s| s.generation == id) {
                             self.search_open(index);
                         }
                     }

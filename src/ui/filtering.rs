@@ -200,8 +200,19 @@ pub fn menu(app: &mut App, frame: &mut Frame, palette: Palette) {
     let owner = m.owner.clone();
     let selected = m.selected;
     let screen = frame.area();
-    let w = 42.min(screen.width);
-    let h = (rows.len() as u16 + 3).min(screen.height);
+    let sections = rows
+        .iter()
+        .map(|(_, c, _)| match c {
+            C::Depth(_) => "Глубина",
+            C::SeparateSearch => "Поиск",
+            C::Case | C::Keep => "Условия",
+            C::Kind(_) | C::Extension => "Тип",
+            C::Page(_) => "Страницы",
+            _ => "Действия",
+        })
+        .collect::<Vec<_>>();
+    let w = 44.min(screen.width);
+    let h = (menu::height(&sections) + 3).min(screen.height);
     let area = Rect::new(
         m.anchor.x.min(screen.right() - w),
         m.anchor.y.min(screen.bottom() - h),
@@ -209,26 +220,11 @@ pub fn menu(app: &mut App, frame: &mut Frame, palette: Palette) {
         h,
     );
     let title = if m.depth {
-        " Вложенность "
+        "Вложенность"
     } else {
-        " Параметры фильтра "
+        "Параметры фильтра"
     };
-    app.hits.clear();
-    app.icon_slots
-        .retain(|s| s.area.intersection(area).is_empty());
-    if app
-        .preview_slot
-        .as_ref()
-        .is_some_and(|s| !s.area.intersection(area).is_empty())
-    {
-        app.preview_slot = None;
-    }
-    hit(app, screen, Target::DismissMenu);
-    hit(app, area, Target::MenuBackground);
-    frame.render_widget(Clear, area);
-    let block = panel(palette, title, true);
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
+    let inner = menu::popup(app, frame, area, title, palette);
     frame.render_widget(
         Paragraph::new(files::shorten_name(
             &app.filter_status(owner.owner.pane),
@@ -237,14 +233,16 @@ pub fn menu(app: &mut App, frame: &mut Frame, palette: Palette) {
         .style(palette.muted()),
         Rect::new(inner.x, inner.y, inner.width, 1),
     );
-    for (i, (label, control, enabled)) in rows
-        .into_iter()
-        .enumerate()
-        .take(usize::from(inner.height.saturating_sub(1)))
-    {
-        let r = Rect::new(inner.x, inner.y + 1 + i as u16, inner.width, 1);
+    let body = Rect::new(
+        inner.x,
+        inner.y + 1,
+        inner.width,
+        inner.height.saturating_sub(1),
+    );
+    let areas = menu::rows(frame, body, &sections, palette);
+    for (i, ((label, control, enabled), r)) in rows.into_iter().zip(areas).enumerate() {
         frame.render_widget(
-            Paragraph::new(files::shorten_name(&label, inner.width as usize)).style(if !enabled {
+            Paragraph::new(files::shorten_name(&label, r.width as usize)).style(if !enabled {
                 palette.muted()
             } else if selected == i {
                 palette.selection()
@@ -264,7 +262,4 @@ pub fn menu(app: &mut App, frame: &mut Frame, palette: Palette) {
             },
         );
     }
-    let close = Rect::new(area.right() - 4, area.y, 3, 1);
-    frame.render_widget(Paragraph::new(" × ").style(palette.accent()), close);
-    hit(app, close, Target::Cancel);
 }

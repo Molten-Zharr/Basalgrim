@@ -10,6 +10,7 @@ mod field_menu;
 mod files;
 mod filtering;
 mod folder_size;
+mod menu;
 mod network;
 mod operations;
 mod palette;
@@ -67,6 +68,37 @@ pub fn hit(app: &mut App, rect: Rect, target: Target) {
     if !rect.is_empty() {
         app.hits.push((rect, target));
     }
+}
+/// Equal cells with a single inert gutter. The same rectangles drive labels and input.
+fn cells<const N: usize>(row: Rect) -> [Rect; N] {
+    let width = usize::from(row.width) + 1;
+    std::array::from_fn(|i| {
+        let start = i * width / N;
+        let end = (i + 1) * width / N;
+        Rect::new(
+            row.x + start as u16,
+            row.y,
+            end.saturating_sub(start + 1) as u16,
+            1,
+        )
+    })
+}
+
+fn button(
+    app: &mut App,
+    frame: &mut Frame,
+    rect: Rect,
+    label: &str,
+    target: Target,
+    style: ratatui::style::Style,
+) {
+    frame.render_widget(
+        Paragraph::new(files::shorten_name(label, rect.width.into()))
+            .centered()
+            .style(style),
+        rect,
+    );
+    hit(app, rect, target);
 }
 pub fn render(app: &mut App, frame: &mut Frame) {
     app.validate_editor();
@@ -407,6 +439,17 @@ fn render_content(app: &mut App, frame: &mut Frame, palette: Palette) {
         );
         frame.render_widget(Paragraph::new(" Стоп ").style(palette.accent()), stop);
         hit(app, stop, Target::ExtensionStop(*id));
+    } else if let Some(crate::app::Dialog::Edit {
+        kind: crate::app::EditKind::Path(_),
+        error: Some(error),
+        ..
+    }) = &app.dialog
+    {
+        frame.render_widget(
+            Paragraph::new(format!(" ! {error}"))
+                .style(palette.text().fg(palette.color("help_heading"))),
+            zones[4],
+        );
     } else {
         let mut notice_area = zones[4];
         if app.notice_error && !app.operations.is_empty() {
@@ -435,85 +478,115 @@ fn render_content(app: &mut App, frame: &mut Frame, palette: Palette) {
 }
 
 fn toolbar_commands(app: &App, width: u16) -> Vec<(String, Action)> {
-    if width < 80 {
-        let shortcut = app.settings.shortcut(Action::Search);
-        let search = if shortcut.width() > 5 {
-            "Поиск"
-        } else {
-            &shortcut
-        };
-        let mut commands = vec![
-            (" Действия ".into(), Action::Commands),
-            (" ← ".into(), Action::Back),
-            (" ↑ ".into(), Action::Parent),
-            (" ⌂ ".into(), Action::Home),
-            (format!(" {search} "), Action::Search),
-            (" Вид ".into(), Action::View),
-            (" Группы ".into(), Action::Grouping),
-            (
-                (if width <= 35 { "Сорт" } else { "Сорт." }).into(),
-                Action::Sort,
-            ),
-        ];
-        if toolbar_rows(width, &commands) > 1 {
-            for (label, _) in &mut commands {
-                *label = label.trim().to_owned();
-            }
-        }
-        if toolbar_rows(width, &commands) > 1 {
-            commands[0].0 = "Меню".into();
-        }
-        return commands;
-    }
+    use Action::*;
+    let (field, _) = app.tab().sort.field();
+    let sort = field.sort_label(app.in_trash());
+    let short = field.compact_label(app.in_trash());
+    let group = app.settings.grouping;
+    let group = if group.enabled {
+        group.field.label()
+    } else {
+        "нет"
+    };
+    let view = app.settings.view_mode().name();
+    // Two cells at the end of the sort label belong to the separate direction button.
     let mut commands = vec![
-        (" Действия ".into(), Action::Commands),
-        (" ← ".into(), Action::Back),
-        (" → ".into(), Action::Forward),
-        (" ↑ ".into(), Action::Parent),
-        (" ⌂ ".into(), Action::Home),
-        (" + Папка ".into(), Action::NewFolder),
+        (" Действия ".into(), Commands),
+        (" ← ".into(), Back),
+        (" → ".into(), Forward),
+        (" ↑ ".into(), Parent),
+        (" ⌂ ".into(), Home),
+        if app.in_trash() {
+            (" Очистить корзину ".into(), EmptyTrash)
+        } else {
+            (" + Папка ".into(), NewFolder)
+        },
         (
-            format!(" {} Поиск ", app.settings.shortcut(Action::Search)),
-            Action::Search,
+            format!(" {} Поиск ", app.settings.shortcut(GlobalSearch)),
+            GlobalSearch,
         ),
-        (
-            format!(" Вид: {} ", app.settings.view_mode().name()),
-            Action::View,
-        ),
-        (
-            if width >= 110 {
-                let policy = app.settings.grouping;
-                format!(
-                    " Группировка: {} ",
-                    if policy.enabled {
-                        policy.field.label()
-                    } else {
-                        "нет"
-                    }
-                )
-            } else {
-                " Группы ".into()
-            },
-            Action::Grouping,
-        ),
-        (" Сортировка ".into(), Action::Sort),
+        (format!(" Вид: {view} "), View),
+        (format!(" Группировка: {group} "), Grouping),
+        (format!(" Сортировка: {sort}   "), Sort),
     ];
-    if app.in_trash() {
-        commands.retain(|(_, action)| !matches!(action, Action::NewFolder));
-        commands.insert(5, (" Очистить корзину ".into(), Action::EmptyTrash));
-    }
     if toolbar_rows(width, &commands) > 1 {
         for (label, action) in &mut commands {
-            match action {
-                Action::Search => *label = " Поиск ".into(),
-                Action::View => *label = " Вид ".into(),
-                Action::Grouping => *label = " Группы ".into(),
-                Action::Sort => *label = " Сорт. ".into(),
-                _ => {}
+            *label = match action {
+                GlobalSearch => "Поиск".into(),
+                Grouping => format!("Группы: {group}"),
+                Sort => format!("Сортировка: {sort}  "),
+                _ => label.trim().to_owned(),
             }
+        }
+    }
+    for (action, brief) in [
+        (Grouping, "Группы".into()),
+        (View, "Вид".into()),
+        (Sort, format!("Сорт.: {sort}  ")),
+        (Forward, String::new()),
+        (NewFolder, String::new()),
+        (EmptyTrash, String::new()),
+        (Commands, "Меню".into()),
+        (Sort, format!("{sort}  ")),
+        (Grouping, "Гр".into()),
+        (Sort, format!("{short}  ")),
+    ] {
+        if toolbar_rows(width, &commands) == 1 {
+            break;
+        }
+        if brief.is_empty() {
+            commands.retain(|(_, a)| *a != action);
+        } else if let Some((label, _)) = commands.iter_mut().find(|(_, a)| *a == action) {
+            *label = brief;
         }
     }
     commands
+}
+
+fn sort_hit(app: &mut App, rect: Rect, pane: usize, control: crate::app::SortControl) {
+    hit(
+        app,
+        rect,
+        Target::PaneSort {
+            owner: crate::app::FilterOwner::current(app, pane),
+            sort: app.file_tab(pane).sort,
+            control,
+        },
+    );
+}
+
+fn sort_button(
+    app: &mut App,
+    frame: &mut Frame,
+    rect: Rect,
+    pane: usize,
+    caption: &str,
+    palette: Palette,
+) {
+    use crate::app::SortControl;
+    let text = caption.trim_end();
+    let arrow = if app.file_tab(pane).sort.field().1 {
+        "↓"
+    } else {
+        "↑"
+    };
+    let label = Rect {
+        width: (text.width() as u16).min(rect.width.saturating_sub(2)),
+        ..rect
+    };
+    let direction = Rect::new(label.right(), rect.y, rect.right() - label.right(), 1);
+    frame.render_widget(Paragraph::new(text).style(palette.accent()), label);
+    frame.render_widget(
+        Paragraph::new(format!(" {arrow}")).style(palette.accent().add_modifier(Modifier::BOLD)),
+        direction,
+    );
+    sort_hit(
+        app,
+        label,
+        pane,
+        SortControl::Choose((rect.x, rect.bottom()).into()),
+    );
+    sort_hit(app, direction, pane, SortControl::Reverse);
 }
 fn toolbar_rows(width: u16, commands: &[(String, Action)]) -> u16 {
     let limit = width.saturating_sub(2);
@@ -545,7 +618,7 @@ fn footer_commands(app: &App, compact: bool) -> Vec<(&'static str, Action)> {
                 ("Превью", Preview),
                 ("Обновить", Refresh),
                 ("Операции", Operations),
-                ("Поиск", Search),
+                ("Фильтр", Search),
                 ("Сортировка", Sort),
             ]
         }
@@ -576,8 +649,16 @@ fn toolbar(
     let inner = block.inner(area);
     frame.render_widget(block, area);
     let (mut x, mut y) = (inner.x, inner.y);
-    for (label, action) in commands {
+    for (i, (label, action)) in commands.iter().enumerate() {
         let width = label.width() as u16;
+        if *action == Action::View {
+            let right_width = commands[i..]
+                .iter()
+                .map(|(s, _)| s.width() as u16)
+                .sum::<u16>()
+                + (commands.len() - i - 1) as u16;
+            x = x.max(inner.right().saturating_sub(right_width));
+        }
         if x + width > inner.right() && x > inner.x {
             x = inner.x;
             y += 1;
@@ -586,8 +667,12 @@ fn toolbar(
             break;
         }
         let rect = Rect::new(x, y, width.min(inner.width), 1);
-        frame.render_widget(Paragraph::new(label.clone()).style(palette.accent()), rect);
-        hit(app, rect, Target::Action(*action));
+        if *action == Action::Sort {
+            sort_button(app, frame, rect, app.active, label, palette);
+        } else {
+            frame.render_widget(Paragraph::new(label.clone()).style(palette.accent()), rect);
+            hit(app, rect, Target::Action(*action));
+        }
         x += width + 1;
     }
 }
@@ -596,22 +681,40 @@ fn places(app: &mut App, frame: &mut Frame, area: Rect, palette: Palette) {
     let block = panel(palette, " МЕСТА ", false);
     let inner = block.inner(area);
     frame.render_widget(block, area);
-    let mut y = inner.y + 1;
-    frame.render_widget(
-        Paragraph::new(" БЫСТРЫЙ ДОСТУП").style(palette.text().fg(palette.color("sidebar_title"))),
-        Rect::new(inner.x, y, inner.width, 1),
-    );
-    let title_y = y;
-    y += 2;
-    // Reserve space for Trash and the footer. Pinning never changes the two-row pitch.
-    let remaining = usize::from(inner.bottom().saturating_sub(y));
-    let reserve = remaining
-        .saturating_sub(2 * (app.places.len() + 1))
-        .clamp(if inner.height >= 23 { 6 } else { 2 }, 12);
-    let capacity = remaining
-        .saturating_sub(reserve)
-        .div_ceil(2)
-        .max(usize::from(remaining > 0));
+    if inner.is_empty() {
+        return;
+    }
+    let headings = inner.height >= 15;
+    let footer = if inner.height >= 23 {
+        5
+    } else if inner.height >= 11 {
+        2
+    } else {
+        0
+    };
+    let end = inner.bottom().saturating_sub(footer);
+    let row = |y| Rect::new(inner.x, y, inner.width, 1);
+    let images = app.icon_backend.supports_images()
+        && app.settings.appearance.icon_mode == crate::preferences::IconMode::Images;
+    let links = panels::links(app, images);
+    // Reserve all standard links before spacing the rows out. Pinned folders
+    // may scroll, but adding one must never change the established row pitch.
+    let standard_rows = 3 + links.len() + app.places.len();
+    let pitch = if usize::from(inner.height.saturating_sub(footer)) >= standard_rows * 2 {
+        2
+    } else {
+        1
+    };
+    let section_gap = u16::from(pitch == 1 && inner.height >= 17);
+    let title_y = inner.y + (pitch - 1) + section_gap;
+    let title = palette
+        .text()
+        .fg(palette.color("sidebar_title"))
+        .add_modifier(Modifier::BOLD);
+    frame.render_widget(Paragraph::new(" БЫСТРЫЙ ДОСТУП").style(title), row(title_y));
+    let mut y = title_y + pitch;
+    let reserve = links.len() + 2 * usize::from(headings) + 2 * usize::from(section_gap);
+    let capacity = usize::from(end.saturating_sub(y).div_ceil(pitch)).saturating_sub(reserve);
     let items = app.quick_access_items();
     let max_offset = items.clone().count().saturating_sub(capacity);
     let offset = app.design.quick_access_offset.min(max_offset);
@@ -656,38 +759,41 @@ fn places(app: &mut App, frame: &mut Frame, area: Rect, palette: Palette) {
         } else {
             palette.text()
         };
-        let (label, target) = if standard {
-            (format!(" {}", item.label), Target::Place(item.path))
+        let label = panels::place_label(&item);
+        let target = if standard {
+            Target::Place(item.path)
         } else {
-            (format!("    {}", item.label), Target::SavedPlace(item.path))
+            Target::SavedPlace(item.path)
         };
         panels::quick_access_row(app, frame, rect, &label, target, style, None);
-        y += 2;
+        y += pitch;
     }
-    if y < inner.bottom() {
-        frame.render_widget(
-            Paragraph::new(" ────────────────────")
-                .style(palette.text().fg(palette.color("separator"))),
-            Rect::new(inner.x, y - 1, inner.width, 1),
-        );
-        let rect = Rect::new(inner.x, y, inner.width, 1);
-        let images = app.icon_backend.supports_images()
-            && app.settings.appearance.icon_mode == crate::preferences::IconMode::Images;
-        let style = if app.in_trash() {
+    for (label, target) in links {
+        let heading = match target {
+            Target::PlacesSection(crate::places::Section::Favorites) => Some(" БИБЛИОТЕКА"),
+            Target::Action(Action::Devices) => Some(" ПОДКЛЮЧЕНИЯ"),
+            _ => None,
+        };
+        if headings
+            && let Some(text) = heading
+            && y < end
+        {
+            y += section_gap;
+            frame.render_widget(Paragraph::new(text).style(title), row(y));
+            y += pitch;
+        }
+        if y >= end {
+            break;
+        }
+        let trash = matches!(target, Target::Action(Action::TrashView));
+        let style = if trash && app.in_trash() {
             palette.selection()
         } else {
             palette.text()
         };
-        frame.render_widget(
-            Paragraph::new(if images {
-                "    Корзина"
-            } else {
-                " [] Корзина"
-            })
-            .style(style),
-            rect,
-        );
-        if images && rect.width >= 3 {
+        let rect = row(y);
+        frame.render_widget(Paragraph::new(label).style(style), rect);
+        if trash && images && rect.width >= 3 {
             let rgb = |role| match palette.color(role) {
                 ratatui::style::Color::Rgb(r, g, b) => [r, g, b],
                 _ => unreachable!("Palette colors are RGB"),
@@ -702,60 +808,24 @@ fn places(app: &mut App, frame: &mut Frame, area: Rect, palette: Palette) {
                 background: rgb("background"),
             });
         }
-        hit(app, rect, Target::Action(Action::TrashView));
-        y += 1;
+        if !trash {
+            frame.render_widget(
+                Paragraph::new(" ›").style(palette.accent()),
+                Rect::new(rect.right() - 3, y, 3, 1),
+            );
+        }
+        hit(app, rect, target);
+        y += pitch;
     }
-    for section in [
-        crate::places::Section::Favorites,
-        crate::places::Section::Recent,
-    ] {
-        if y >= inner.bottom().saturating_sub(5) {
+    for device in app.devices.snapshot.devices() {
+        if y >= end {
             break;
         }
-        let rect = Rect::new(inner.x, y, inner.width, 1);
+        let rect = row(y);
         frame.render_widget(
-            Paragraph::new(format!("    {}", section.label())).style(palette.accent()),
-            rect,
-        );
-        hit(app, rect, Target::PlacesSection(section));
-        y += 1;
-    }
-    if y < inner.bottom().saturating_sub(5) {
-        let rect = Rect::new(inner.x, y, inner.width, 1);
-        frame.render_widget(
-            Paragraph::new(if app.devices.working.is_some() {
-                "    Накопители…"
-            } else {
-                "    Накопители"
-            })
-            .style(palette.accent()),
-            rect,
-        );
-        hit(app, rect, Target::Action(Action::Devices));
-        y += 1;
-    }
-    if y < inner.bottom().saturating_sub(5) {
-        let rect = Rect::new(inner.x, y, inner.width, 1);
-        frame.render_widget(Paragraph::new("    Сеть").style(palette.accent()), rect);
-        hit(app, rect, Target::Action(Action::Network));
-        y += 1;
-    }
-    let devices: Vec<_> = app
-        .devices
-        .snapshot
-        .devices()
-        .into_iter()
-        .take(usize::from(inner.height))
-        .collect();
-    for device in devices {
-        if y >= inner.bottom().saturating_sub(6) {
-            break;
-        }
-        let rect = Rect::new(inner.x, y, inner.width, 1);
-        frame.render_widget(
-            Paragraph::new(files::shorten_name(
-                &format!("  {}", device.label),
-                inner.width as usize,
+            Paragraph::new(format!(
+                "    {}",
+                files::shorten_name(&device.label, inner.width.saturating_sub(4).into())
             ))
             .style(palette.text()),
             rect,
@@ -768,26 +838,16 @@ fn places(app: &mut App, frame: &mut Frame, area: Rect, palette: Palette) {
                 key: device.key,
             },
         );
-        y += 1;
+        y += pitch;
     }
-    if y + 5 < inner.bottom() {
-        y += 1;
-        frame.render_widget(
-            Paragraph::new(" ────────────────────")
-                .style(palette.text().fg(palette.color("separator"))),
-            Rect::new(inner.x, y, inner.width, 1),
+    if footer > 0 {
+        let rect = row(end);
+        let label = format!(
+            " {}  Скрытые  {}",
+            if app.settings.hidden { "●" } else { "○" },
+            app.settings.shortcut(Action::Hidden)
         );
-        y += 2;
-        let rect = Rect::new(inner.x, y, inner.width, 1);
-        frame.render_widget(
-            Paragraph::new(format!(
-                " {} Скрытые  {}",
-                if app.settings.hidden { "●" } else { "○" },
-                app.settings.shortcut(Action::Hidden)
-            ))
-            .style(palette.muted()),
-            rect,
-        );
+        frame.render_widget(Paragraph::new(label).style(palette.muted()), rect);
         hit(app, rect, Target::Action(Action::Hidden));
     }
     if inner.height >= 23 {

@@ -249,7 +249,7 @@ pub fn menu(app: &mut App, frame: &mut Frame, palette: Palette) {
         return;
     };
     let width = area.width.min(68);
-    let height = area.height.min((menu.parents.len().clamp(1, 8) + 4) as u16);
+    let height = area.height.min((menu.parents.len().clamp(1, 8) + 5) as u16);
     let rect = Rect::new(
         menu.anchor
             .x
@@ -266,6 +266,7 @@ pub fn menu(app: &mut App, frame: &mut Frame, palette: Palette) {
     let inner = block.inner(rect);
     let zones = Layout::vertical([
         Constraint::Min(0),
+        Constraint::Length(1),
         Constraint::Length(1),
         Constraint::Length(1),
     ])
@@ -354,7 +355,8 @@ pub fn menu(app: &mut App, frame: &mut Frame, palette: Palette) {
             palette.muted(),
         );
     }
-    let copy = Rect::new(zones[2].x, zones[2].y, 12.min(zones[2].width), 1);
+    menu::heading(frame, zones[2], "Адрес", palette);
+    let [copy, edit] = cells(zones[3]);
     label_button(
         app,
         frame,
@@ -363,8 +365,7 @@ pub fn menu(app: &mut App, frame: &mut Frame, palette: Palette) {
         Target::PathMenuCopy,
         palette.accent(),
     );
-    if zones[2].width > 12 {
-        let edit = Rect::new(copy.right(), copy.y, 10.min(zones[2].width - 12), 1);
+    if !edit.is_empty() {
         label_button(
             app,
             frame,

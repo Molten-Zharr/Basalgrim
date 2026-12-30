@@ -4,7 +4,7 @@ pub use typeahead::Typeahead;
 mod filtering;
 pub use filtering::{FilterControl, FilterMenu, FilterOwner};
 mod field_menu;
-pub use field_menu::{FieldMenu, FieldMenuRow};
+pub use field_menu::{FieldMenu, FieldMenuRow, SortControl};
 mod columns;
 pub use columns::{ColumnOwner, ColumnsMenu};
 mod tree;
@@ -28,7 +28,7 @@ mod folder_size;
 mod search;
 mod terminal;
 pub use batch::BatchRenameView;
-pub use search::SearchView;
+pub use search::{SearchScope, SearchView};
 mod clipboard;
 mod commands;
 mod conflicts;
@@ -105,6 +105,11 @@ pub enum Target {
     FieldMenuRow {
         token: u64,
         row: usize,
+    },
+    PaneSort {
+        owner: FilterOwner,
+        sort: fs::Sort,
+        control: SortControl,
     },
     ViewChoose {
         token: u64,
@@ -218,6 +223,7 @@ pub enum Target {
     TextMenuBackground,
     TextMenuDismiss,
     RecursiveSearch,
+    SearchScope(u64, SearchScope),
     SearchStop,
     SearchRetry,
     SearchMove(isize),
@@ -425,7 +431,8 @@ pub struct App {
     pub terminal: crate::terminal::Terminal,
     pub folder_size_offset: usize,
     pub folder_size_max: usize,
-    search_focus: Option<(u64, PathBuf)>,
+    address: Option<path::AddressRequest>,
+    reveal: Option<path::Reveal>,
     pub batch: Option<BatchRenameView>,
     pub clipboard: Option<Clipboard>,
     file_exchange: clipboard::Exchange,
@@ -437,7 +444,7 @@ pub struct App {
     editor_drag: Option<Rect>,
     selection_extend: bool,
     pub(crate) rename_area: Option<Rect>,
-    text_paste: Option<(u64, u64)>,
+    text_paste: Option<editing::PendingPaste>,
     text_paste_fallback: Option<u64>,
     pub places: Vec<Place>,
     pub preview: Option<Preview>,
@@ -563,7 +570,8 @@ impl App {
             terminal: Default::default(),
             folder_size_offset: 0,
             folder_size_max: 0,
-            search_focus: None,
+            address: None,
+            reveal: None,
             batch: None,
             clipboard: None,
             file_exchange: Default::default(),
@@ -715,6 +723,7 @@ impl App {
             || self.detail_view.as_ref().is_some_and(|v| v.loading)
             || self.clipboard_reads_pending()
             || self.history_storage.loading
+            || self.address.is_some()
             || !self.folder_sizes.result.done
             || self.search.as_ref().is_some_and(|v| !v.worker.results.done)
             || self.batch.as_ref().is_some_and(|v| v.pending)
@@ -792,13 +801,10 @@ impl App {
         tab.marked.clear();
         tab.explicit_selection = false;
         if !self.settings.keep_filters_on_navigation {
-            tab.filter.clear();
-            tab.filter_options = Default::default();
+            tab.reset_filter_terms();
         }
         tab.filter_run = None;
-        if tab.archive.is_some() {
-            tab.filter_options.depth = Some(0);
-        }
+        tab.sync_archive_depth();
         tab.revealed.clear();
         tab.selected = 0;
         tab.reset_range();
@@ -834,6 +840,7 @@ impl App {
         }
         while let Ok(event) = self.worker.events.try_recv() {
             match event {
+                Event::Address { token, path, file } => self.accept_address(token, path, file),
                 Event::Appearance { token, result } => self.finish_palette_file(token, result),
                 Event::Trash { token, result } => self.accept_trash(token, result),
                 Event::RenamePreview { token, result } => self.accept_rename_preview(token, result),
@@ -876,6 +883,7 @@ impl App {
             }
         }
         self.apply_directory_results();
+        self.finish_reveal();
         self.poll_search();
         self.poll_filters();
         self.folder_sizes.poll();
