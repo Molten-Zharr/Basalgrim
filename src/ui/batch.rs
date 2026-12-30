@@ -12,15 +12,7 @@ pub fn render(app: &mut App, frame: &mut Frame, palette: Palette) {
         width,
         height,
     );
-    app.icon_slots
-        .retain(|slot| slot.area.intersection(rect).is_empty());
-    if app
-        .preview_slot
-        .as_ref()
-        .is_some_and(|s| !s.area.intersection(rect).is_empty())
-    {
-        app.preview_slot = None;
-    }
+    cover_tiles(app, rect);
     frame.render_widget(Clear, rect);
     let block = panel(palette, " Массовое переименование ", true);
     let inner = block.inner(rect);

@@ -415,6 +415,7 @@ pub struct App {
     pub trash_home_only: bool,
     pub icon_backend: crate::icons::IconBackend,
     pub icon_slots: Vec<crate::icons::IconSlot>,
+    pub tile_captions: Vec<crate::view::TileCaption>,
     pub thumbnails: crate::thumbnails::Thumbnails,
     pub preview_slot: Option<crate::preview::PreviewSlot>,
     pub panes: [Pane; 2],
@@ -546,6 +547,7 @@ impl App {
             trash_home_only: false,
             icon_backend: crate::icons::IconBackend::Symbols,
             icon_slots: Vec::new(),
+            tile_captions: Vec::new(),
             thumbnails: Default::default(),
             preview_slot: None,
             panes: [

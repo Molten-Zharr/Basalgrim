@@ -50,8 +50,7 @@ pub fn render(app: &mut App, frame: &mut Frame, p: Palette) {
         inner.y += 1;
         inner.height = inner.height.saturating_sub(1);
     }
-    app.icon_slots
-        .retain(|s| s.area.intersection(rect).is_empty());
+    cover_tiles(app, rect);
     app.preview_slot = None;
     frame.render_widget(Clear, rect);
     frame.render_widget(block, rect);

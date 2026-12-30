@@ -9,8 +9,7 @@ pub fn render(app: &mut App, frame: &mut Frame, palette: Palette) {
         area.width.min(68),
         area.height.min(20),
     );
-    app.icon_slots
-        .retain(|s| s.area.intersection(rect).is_empty());
+    cover_tiles(app, rect);
     app.preview_slot = None;
     frame.render_widget(Clear, rect);
     let block = panel(palette, " Размер папки ", true);

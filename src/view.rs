@@ -1,6 +1,16 @@
 //! Shared file-view policy. Column mode fills the viewport vertically, then scrolls right.
 use serde::{Deserialize, Serialize};
 
+/// Smaller text is composed in pixels only in the native window. The shared
+/// renderer owns the rectangle and the already formatted, visible lines.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TileCaption {
+    pub area: ratatui::layout::Rect,
+    pub lines: Vec<String>,
+    pub foreground: [u8; 3],
+    pub scale_percent: u16,
+}
+
 /// Ratatui cell geometry for one file pane. Zero is the default zoom.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(from = "i8")]
@@ -25,7 +35,13 @@ impl FileZoom {
         }
     }
     pub fn tile_height(self) -> usize {
-        if self.0 < 0 { 5 } else { (7 + self.0) as usize }
+        (11 + 2 * self.0) as usize
+    }
+    pub(crate) fn grid_height(self, available: u16) -> usize {
+        let target = self.tile_height();
+        let available = usize::from(available).max(1);
+        let rows = ((available + target / 2) / target).max(1);
+        (available / rows).min(target + 1)
     }
     pub(crate) fn grid_columns(self, width: u16) -> usize {
         // Compare the actual widths on both sides of a column breakpoint.

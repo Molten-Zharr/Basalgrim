@@ -62,6 +62,7 @@ fn run() -> Result<()> {
     let mut uploaded: Option<Buffer> = None;
     let mut uploaded_cursor = None;
     let mut uploaded_icons = Vec::new();
+    let mut uploaded_captions = Vec::new();
     let mut uploaded_preview = None;
     let mut uploaded_selection = None;
     let mut icons = basalgrim::icons::images::IconRasterizer::default();
@@ -174,17 +175,15 @@ fn run() -> Result<()> {
                 if uploaded.as_ref() != Some(&backend.soft_backend.buffer)
                     || uploaded_cursor != backend.soft_backend.rendered_cursor
                     || uploaded_icons != app.icon_slots
+                    || uploaded_captions != app.tile_captions
                     || uploaded_preview != app.preview_slot
                     || uploaded_selection != app.gesture_area()
                 {
-                    let rgb = raster::compose_frame(
+                    let rgb = raster::compose_view(
                         &backend.soft_backend,
-                        &app.icon_slots,
+                        &app,
                         &mut icons,
-                        app.preview_slot.as_ref(),
                         &mut previews,
-                        app.gesture_area(),
-                        app.settings.appearance.palette()["selection_accent"],
                     )
                     .unwrap_or_else(|error| {
                         app.icon_backend = basalgrim::icons::IconBackend::Symbols;
@@ -214,6 +213,7 @@ fn run() -> Result<()> {
                     uploaded = Some(backend.soft_backend.buffer.clone());
                     uploaded_cursor = backend.soft_backend.rendered_cursor;
                     uploaded_icons = app.icon_slots.clone();
+                    uploaded_captions.clone_from(&app.tile_captions);
                     uploaded_preview = app.preview_slot.clone();
                     uploaded_selection = app.gesture_area();
                 }

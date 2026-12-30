@@ -4,15 +4,7 @@ use super::*;
 use ratatui::widgets::Clear;
 
 pub fn popup(app: &mut App, frame: &mut Frame, rect: Rect, title: &str, palette: Palette) -> Rect {
-    app.icon_slots
-        .retain(|s| s.area.intersection(rect).is_empty());
-    if app
-        .preview_slot
-        .as_ref()
-        .is_some_and(|s| !s.area.intersection(rect).is_empty())
-    {
-        app.preview_slot = None;
-    }
+    cover_tiles(app, rect);
     app.hits.clear();
     hit(app, frame.area(), Target::DismissMenu);
     hit(app, rect, Target::MenuBackground);

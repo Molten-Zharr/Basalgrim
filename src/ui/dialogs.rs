@@ -92,8 +92,7 @@ pub fn render(app: &mut App, frame: &mut Frame, palette: Palette) {
         app.hits
             .retain(|(_, target)| matches!(target, Target::Confirm | Target::Cancel));
         app.hits.insert(0, (frame.area(), Target::DismissMenu));
-        app.icon_slots
-            .retain(|slot| slot.area.intersection(field).is_empty());
+        cover_tiles(app, field);
         super::text_edit::field(app, frame, field, palette);
         super::text_edit::menu(app, frame, palette);
         return;
@@ -116,21 +115,12 @@ pub fn render(app: &mut App, frame: &mut Frame, palette: Palette) {
     ) {
         return;
     }
-    let Some(dialog) = &app.dialog else {
-        return;
-    };
     let area = frame.area();
-    let height = if matches!(dialog, Dialog::Help) {
-        28
-    } else if matches!(dialog, Dialog::Trash(_)) {
-        12
-    } else {
-        10
-    };
-    let width = if matches!(dialog, Dialog::Help) {
-        78
-    } else {
-        68
+    let (width, height) = match &app.dialog {
+        None => return,
+        Some(Dialog::Help) => (78, 28),
+        Some(Dialog::Trash(_)) => (68, 12),
+        Some(_) => (68, 10),
     };
     let rect = Rect::new(
         area.x + (area.width - area.width.min(width)) / 2,
@@ -138,16 +128,9 @@ pub fn render(app: &mut App, frame: &mut Frame, palette: Palette) {
         area.width.min(width),
         area.height.min(height),
     );
-    app.icon_slots
-        .retain(|slot| slot.area.intersection(rect).is_empty());
-    if app
-        .preview_slot
-        .as_ref()
-        .is_some_and(|slot| !slot.area.intersection(rect).is_empty())
-    {
-        app.preview_slot = None;
-    }
+    cover_tiles(app, rect);
     frame.render_widget(Clear, rect);
+    let Some(dialog) = &app.dialog else { return };
     let title = match dialog {
         Dialog::Edit { kind, .. } => kind.title(),
         Dialog::Trash(_) => "Отправить в корзину?",

@@ -299,15 +299,7 @@ pub fn menu(app: &mut App, frame: &mut Frame, palette: Palette) {
         .collect();
     let selected = menu.selected;
     let capacity = menu.capacity as isize;
-    app.icon_slots
-        .retain(|slot| slot.area.intersection(rect).is_empty());
-    if app
-        .preview_slot
-        .as_ref()
-        .is_some_and(|s| !s.area.intersection(rect).is_empty())
-    {
-        app.preview_slot = None;
-    }
+    cover_tiles(app, rect);
     frame.render_widget(Clear, rect);
     frame.render_widget(block, rect);
     app.hits.clear();

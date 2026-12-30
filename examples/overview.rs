@@ -73,18 +73,15 @@ fn main() -> Result<()> {
         app.settings.appearance.font,
         app.settings.appearance.font_size,
         150,
-        46,
+        62,
     ))?;
     terminal.draw(|frame| ui::render(&mut app, frame))?;
     let backend = terminal.backend();
-    let pixels = raster::compose_frame(
+    let pixels = raster::compose_view(
         backend,
-        &app.icon_slots,
+        &app,
         &mut Default::default(),
-        None,
         &mut Default::default(),
-        None,
-        app.settings.appearance.palette()["selection_accent"],
     )?;
     image::save_buffer(
         &out,

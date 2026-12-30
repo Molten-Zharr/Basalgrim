@@ -15,8 +15,7 @@ pub fn render(app: &mut App, frame: &mut Frame, palette: Palette) {
         width,
         height,
     );
-    app.icon_slots
-        .retain(|s| s.area.intersection(rect).is_empty());
+    cover_tiles(app, rect);
     app.preview_slot = None;
     frame.render_widget(Clear, rect);
     let block = panel(palette, " Расширения ", true);

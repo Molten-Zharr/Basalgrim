@@ -41,14 +41,11 @@ fn render(app: &mut App, out: &Path, name: &str, width: u16, height: u16) -> Res
         backend.get_pixmap_width(),
         backend.get_pixmap_height()
     )?;
-    file.write_all(&raster::compose_frame(
+    file.write_all(&raster::compose_view(
         backend,
-        &app.icon_slots,
+        app,
         &mut Default::default(),
-        app.preview_slot.as_ref(),
         &mut Default::default(),
-        app.gesture_area(),
-        app.settings.appearance.palette()["selection_accent"],
     )?)?;
     Ok(())
 }

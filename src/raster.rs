@@ -58,6 +58,77 @@ pub fn backend(size: u16, columns: u16, rows: u16) -> SoftBackend<CellFont> {
     font_backend(FontFace::default(), size, columns, rows)
 }
 
+/// Draw the actual view with the current font face and physical cell metrics.
+/// Captions never touch the cached terminal pixmap or the interaction geometry.
+pub fn compose_view(
+    backend: &SoftBackend<CellFont>,
+    app: &crate::app::App,
+    icons: &mut crate::icons::images::IconRasterizer,
+    previews: &mut crate::preview::images::PreviewRasterizer,
+) -> anyhow::Result<Vec<u8>> {
+    let mut rgb = compose_icons(backend, &app.icon_slots, icons)?;
+    for caption in &app.tile_captions {
+        draw_caption(backend, &mut rgb, caption);
+    }
+    finish_frame(
+        backend,
+        rgb,
+        app.preview_slot.as_ref(),
+        previews,
+        app.gesture_area(),
+        app.settings.appearance.palette()["selection_accent"],
+    )
+}
+
+fn draw_caption(
+    backend: &SoftBackend<CellFont>,
+    rgb: &mut [u8],
+    caption: &crate::view::TileCaption,
+) {
+    use soft_ratatui::rusttype::{Scale, point};
+    let area = caption.area.intersection(backend.buffer.area);
+    if area.is_empty() {
+        return;
+    }
+    let face = &backend.raster_backend.inner.font_regular;
+    let height = backend.char_height as f32;
+    let size = (height * f32::from(caption.scale_percent) / 100.0)
+        .round()
+        .max(1.0);
+    let scale = Scale::uniform(size);
+    let left = (usize::from(area.x) * backend.char_width) as i32;
+    let right = (usize::from(area.right()) * backend.char_width) as i32;
+    let top = (usize::from(area.y) * backend.char_height) as i32;
+    let bottom = (usize::from(area.bottom()) * backend.char_height) as i32;
+    let stride = backend.get_pixmap_width();
+    let ascent = face.v_metrics(scale).ascent;
+    let leading = ((height - size) * 0.25).round();
+    for (i, text) in caption.lines.iter().enumerate() {
+        let baseline = leading + ascent + i as f32 * (size + leading);
+        let glyphs: Vec<_> = face.layout(text, scale, point(0., baseline)).collect();
+        let Some(last) = glyphs.last() else { continue };
+        let width = last.position().x + last.unpositioned().h_metrics().advance_width;
+        let origin = left + (((right - left) as f32 - width) / 2.).round() as i32;
+        for glyph in glyphs {
+            let Some(bounds) = glyph.pixel_bounding_box() else {
+                continue;
+            };
+            glyph.draw(|dx, dy, coverage| {
+                let x = origin + bounds.min.x + dx as i32;
+                let y = top + bounds.min.y + dy as i32;
+                if !(left..right).contains(&x) || !(top..bottom).contains(&y) {
+                    return;
+                }
+                let start = (y as usize * stride + x as usize) * 3;
+                for (channel, ink) in rgb[start..start + 3].iter_mut().zip(caption.foreground) {
+                    let bg = f32::from(*channel);
+                    *channel = (bg + (f32::from(ink) - bg) * coverage).round() as u8;
+                }
+            });
+        }
+    }
+}
+
 /// Composite onto a copy: the cached terminal raster remains clean between frames.
 pub fn compose_frame(
     backend: &SoftBackend<CellFont>,
@@ -68,7 +139,18 @@ pub fn compose_frame(
     selection: Option<ratatui::layout::Rect>,
     accent: [u8; 3],
 ) -> anyhow::Result<Vec<u8>> {
-    let mut rgb = compose_icons(backend, slots, icons)?;
+    let rgb = compose_icons(backend, slots, icons)?;
+    finish_frame(backend, rgb, preview, previews, selection, accent)
+}
+
+fn finish_frame(
+    backend: &SoftBackend<CellFont>,
+    mut rgb: Vec<u8>,
+    preview: Option<&crate::preview::PreviewSlot>,
+    previews: &mut crate::preview::images::PreviewRasterizer,
+    selection: Option<ratatui::layout::Rect>,
+    accent: [u8; 3],
+) -> anyhow::Result<Vec<u8>> {
     if let Some(slot) = preview {
         let image = previews.image(slot, backend.char_width as u16, backend.char_height as u16)?;
         let left = usize::from(slot.area.x) * backend.char_width;

@@ -36,6 +36,21 @@ impl Palette {
     pub fn muted(self) -> Style {
         self.text().fg(self.color("folder_path"))
     }
+    /// Blend the text color into the card surface. A folder's accent is too
+    /// prominent when repeated underneath every file in a grid.
+    pub fn tile_detail(self, background: Color) -> [u8; 3] {
+        let (Color::Rgb(r, g, b), Color::Rgb(br, bg, bb)) = (self.color("text"), background) else {
+            unreachable!("Palette colors are RGB")
+        };
+        let opacity = if self.light() || background == self.color("selected_file_background") {
+            78u16
+        } else {
+            64
+        };
+        let blend =
+            |fg, bg| ((u16::from(fg) * opacity + u16::from(bg) * (100 - opacity)) / 100) as u8;
+        [blend(r, br), blend(g, bg), blend(b, bb)]
+    }
     pub fn accent(self) -> Style {
         self.text().fg(self.color(if self.light() {
             "active"

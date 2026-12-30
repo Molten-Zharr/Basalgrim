@@ -559,7 +559,7 @@ pub(super) fn shorten_name(name: &str, width: usize) -> String {
 fn grid(app: &mut App, frame: &mut Frame, area: Rect, pane: usize, palette: Palette) {
     let zoom = app.settings.file_zoom[pane];
     let columns = zoom.grid_columns(area.width);
-    let height = zoom.tile_height();
+    let height = zoom.grid_height(area.height);
     let rows = (usize::from(area.height) / height).max(1);
     let count = columns * rows;
     let tab = app.file_tab_mut(pane);
@@ -625,6 +625,38 @@ fn size_text(app: &App, pane: usize, entry: &fs::Entry) -> String {
         .unwrap_or_else(|| crate::columns::Column::Size.text(entry))
 }
 
+// "31.12.26 23:59 ≈1023.9 MiB" fits even when the middle dot has to go.
+const DATE_SIZE_WIDTH: usize = 26;
+
+struct CaptionLayout {
+    columns: usize,
+    scale: u16,
+    rows: u16,
+}
+
+impl CaptionLayout {
+    fn new(app: &App, pane: usize) -> Self {
+        // A terminal owns its cell size. In the native window keep the small
+        // print near 11 logical pixels until the main font is large enough.
+        let scale = if app.icon_backend == crate::icons::IconBackend::Gui {
+            (11 * 100 / app.settings.appearance.font_size.max(1)).clamp(55, 90)
+        } else {
+            100
+        };
+        // Use the narrowest cell for the entire pane. Rounding the column
+        // boundaries must not change the date format or move the next label.
+        let band = (usize::from(app.file_areas[pane].width) / app.file_tab(pane).columns.max(1))
+            .saturating_sub(2);
+        let columns = band * 100 / usize::from(scale);
+        let compact = band < DATE_SIZE_WIDTH && columns >= DATE_SIZE_WIDTH;
+        Self {
+            columns,
+            scale,
+            rows: if compact { 1 } else { 2 },
+        }
+    }
+}
+
 fn tile_details(app: &App, pane: usize, entry: &fs::Entry, width: usize, rows: u16) -> [String; 2] {
     use crate::columns::Column;
     let tab = app.file_tab(pane);
@@ -646,30 +678,30 @@ fn tile_details(app: &App, pane: usize, entry: &fs::Entry, width: usize, rows: u
     } else {
         fs::size(entry.size)
     };
-    // Use the narrowest cell in the band, so a one-cell rounding difference
-    // or a shorter size does not switch labels on/off between neighbours.
-    let band = (usize::from(app.file_areas[pane].width) / tab.columns.max(1))
-        .saturating_sub(2)
-        .min(width);
-    let combined = format!("{stamp} · {size}");
-    let (first, second) = if band >= 26 && combined.width() <= width {
-        let line = if band >= 34 && label.width() + combined.width() < width {
-            format!("{label} {combined}")
-        } else if band >= 31 && short.width() + combined.width() < width {
-            format!("{short} {combined}")
-        } else {
-            combined
-        };
+    let (first, second) = if width >= DATE_SIZE_WIDTH || rows == 1 {
+        let mut line = format!("{stamp} · {size}");
+        if line.width() > width {
+            line = format!("{stamp} {size}");
+            if line.width() > width {
+                return [stamp, size];
+            }
+        }
+        // Reserve a full size before choosing the prefix. Folder sizes can
+        // arrive later and must not make the date labels appear/disappear.
+        let room = width.saturating_sub((DATE_SIZE_WIDTH + 2).max(line.width()));
+        if label.width() < room {
+            line = format!("{label} {line}");
+        } else if short.width() < room {
+            line = format!("{short} {line}");
+        }
         let other = if !trash && rows > 1 {
             format!("{second_label} {}", secondary.text(entry))
         } else {
             String::new()
         };
         (line, other)
-    } else if combined.width() <= width && rows == 1 {
-        (combined, String::new())
     } else {
-        let line = if band >= 20 {
+        let line = if width >= 20 {
             format!("{short} {stamp}")
         } else {
             stamp
@@ -677,6 +709,83 @@ fn tile_details(app: &App, pane: usize, entry: &fs::Entry, width: usize, rows: u
         (line, size)
     };
     [first, second]
+}
+
+fn tile_caption(
+    app: &mut App,
+    frame: &mut Frame,
+    pane: usize,
+    index: usize,
+    area: Rect,
+    layout: CaptionLayout,
+    palette: Palette,
+) {
+    if area.is_empty() {
+        return;
+    }
+    let tab = app.file_tab(pane);
+    let entry = &tab.entries[tab.visible[index]];
+    let base = row_style(app, pane, index, palette);
+    let [r, g, b] = palette.tile_detail(base.bg.unwrap_or(palette.color("background")));
+    let columns = layout.columns;
+    let details = area.height.saturating_sub(u16::from(tab.filtered()));
+    let mut lines = Vec::with_capacity(usize::from(area.height));
+    if details > 0 {
+        lines.extend(
+            tile_details(app, pane, entry, columns, details)
+                .into_iter()
+                .take(details.into()),
+        );
+    }
+    if tab.filtered() {
+        lines.push(location_label(app, pane, entry));
+    }
+    for line in &mut lines {
+        if line.width() > columns {
+            *line = shorten_name(line, columns);
+        }
+    }
+    if app.icon_backend == crate::icons::IconBackend::Gui {
+        app.tile_captions.push(crate::view::TileCaption {
+            area,
+            lines,
+            foreground: [r, g, b],
+            scale_percent: layout.scale,
+        });
+    } else {
+        let style = base.fg(ratatui::style::Color::Rgb(r, g, b));
+        for (i, label) in lines.iter().enumerate() {
+            let row = Rect::new(area.x, area.y + i as u16, area.width, 1);
+            frame.render_widget(Paragraph::new(label.as_str()).centered().style(style), row);
+        }
+    }
+}
+
+fn tile_symbol(directory: bool, area: Rect) -> &'static str {
+    match (directory, area.height, area.width) {
+        (true, 6.., 16..) => concat!(
+            "╭────╮        \n",
+            "│    ╰───────╮\n",
+            "├────────────┤\n",
+            "│   ──────   │\n",
+            "│            │\n",
+            "╰────────────╯",
+        ),
+        (false, 6.., 12..) => concat!(
+            "╭──────┐  \n",
+            "│      └─╮\n",
+            "│        │\n",
+            "│  ────  │\n",
+            "│  ───   │\n",
+            "╰────────╯",
+        ),
+        (true, 4.., 12..) => "╭───╮     \n├───┴────╮\n│        │\n╰────────╯",
+        (false, 4.., 9..) => " ┌─────┐ \n │ ─── │ \n │ ──  │ \n └─────┘ ",
+        (true, 2.., 9..) => " ▄▄▄     \n ███████ ",
+        (false, 2.., 8..) => " ┌────┐ \n │ ≡≡ │ ",
+        (true, _, _) => "▣",
+        (false, _, _) => "▤",
+    }
 }
 
 fn draw_tile(
@@ -691,6 +800,7 @@ fn draw_tile(
         return;
     }
     let filtered = app.file_tab(pane).filtered();
+    let caption = CaptionLayout::new(app, pane);
     if rect.height < 3 || (filtered && rect.height < 4) {
         draw_name_row(
             app,
@@ -701,22 +811,13 @@ fn draw_tile(
             palette,
             false,
         );
-        if rect.height > 1 && filtered {
-            draw_location(
-                app,
-                frame,
-                Rect::new(rect.x, rect.bottom() - 1, rect.width, 1),
-                pane,
-                index,
-                palette,
+        if rect.height > 1 {
+            let info = Rect::new(rect.x, rect.y + 1, rect.width, rect.height - 1);
+            frame.render_widget(
+                Block::default().style(row_style(app, pane, index, palette)),
+                info,
             );
-        }
-        if rect.height > 1 + u16::from(filtered) {
-            let entry = &app.file_tab(pane).entries[app.file_tab(pane).visible[index]];
-            let style = row_style(app, pane, index, palette).fg(palette.color("folder_path"));
-            let [detail, _] = tile_details(app, pane, entry, rect.width.into(), 1);
-            let info = Rect::new(rect.x, rect.y + 1, rect.width, 1);
-            frame.render_widget(Paragraph::new(detail).centered().style(style), info);
+            tile_caption(app, frame, pane, index, info, caption, palette);
             hit(app, info, Target::Entry { pane, index });
         }
         return;
@@ -728,27 +829,20 @@ fn draw_tile(
     let renaming = app.renaming(pane, &entry.path);
     let selected = app.file_tab(pane).selected == index && !app.file_tab(pane).explicit_selection;
     let marked = app.file_tab(pane).marked.contains(&entry.path);
-    let base = if selected || marked {
-        palette.selection()
-    } else {
-        palette.text()
-    };
+    let base = row_style(app, pane, index, palette);
     frame.render_widget(Block::default().style(base), rect);
-    let icon = if entry.directory {
-        [" ▄▄▄     ", " ███████ "]
-    } else {
-        [" ┌────┐ ", " │ ≡≡ │ "]
-    };
     let icon_style = base.fg(if entry.directory {
         color
     } else {
         palette.color("folder_path")
     });
-    // Keep the result's path separate from its metadata. In narrow panes
-    // the second metadata line is occupied by the size.
     let path_rows = u16::from(filtered);
     let gap = u16::from(rect.height >= 6 + path_rows);
-    let detail_rows = if rect.height >= 4 + path_rows { 2 } else { 1 };
+    let detail_rows = if rect.height >= 4 + path_rows {
+        caption.rows
+    } else {
+        1
+    };
     let icon_area = Rect::new(
         rect.x,
         rect.y,
@@ -774,13 +868,11 @@ fn draw_tile(
             palette,
         ))
     } else {
-        let symbol = symbol.or_else(|| {
-            (icon_area.height == 1).then_some(if entry.directory { "▣" } else { "▤" })
-        });
-        let lines = if symbol.is_some() { 1 } else { 2 };
+        let icon = symbol.unwrap_or_else(|| tile_symbol(entry.directory, icon_area));
+        let lines = icon.lines().count() as u16;
         let inset = icon_area.height.saturating_sub(lines) / 2;
         frame.render_widget(
-            Paragraph::new(symbol.map_or_else(|| icon.join("\n"), str::to_owned))
+            Paragraph::new(icon)
                 .alignment(Alignment::Center)
                 .style(icon_style),
             Rect {
@@ -841,9 +933,8 @@ fn draw_tile(
                 )
             );
             frame.render_widget(
-                Paragraph::new(label)
-                    .alignment(Alignment::Center)
-                    .style(typeahead_style(
+                Paragraph::new(label).alignment(Alignment::Center).style(
+                    typeahead_style(
                         app,
                         pane,
                         index,
@@ -852,28 +943,20 @@ fn draw_tile(
                         } else {
                             base
                         },
-                    )),
+                    )
+                    .add_modifier(Modifier::BOLD),
+                ),
                 row,
             );
         }
     }
-    let width = rect.width.saturating_sub(2);
-    let details = tile_details(app, pane, entry, width.into(), detail_rows);
-    let location = filtered.then(|| location_label(app, pane, entry));
-    for (i, label) in details
-        .iter()
-        .take(usize::from(detail_rows))
-        .chain(location.iter())
-        .enumerate()
-    {
-        let row = Rect::new(rect.x + 1, icon_area.bottom() + 1 + i as u16, width, 1);
-        frame.render_widget(
-            Paragraph::new(shorten_name(label, width.into()))
-                .centered()
-                .style(base.fg(palette.color("folder_path"))),
-            row,
-        );
-    }
+    let info = Rect::new(
+        rect.x + 1,
+        icon_area.bottom() + 1,
+        rect.width.saturating_sub(2),
+        detail_rows + path_rows,
+    );
+    tile_caption(app, frame, pane, index, info, caption, palette);
     if rename_area.is_some() {
         app.rename_area = rename_area;
     }
@@ -900,7 +983,12 @@ fn draw_tile(
     }
     let mark_area = Rect::new(rect.right().saturating_sub(3), rect.y, 3.min(rect.width), 1);
     frame.render_widget(
-        Paragraph::new(if marked { "[●]" } else { "[ ]" }).style(base),
+        Paragraph::new(if marked { "[●]" } else { "[ ]" }).style(if marked || selected {
+            base
+        } else {
+            let [r, g, b] = palette.tile_detail(palette.color("background"));
+            base.fg(ratatui::style::Color::Rgb(r, g, b))
+        }),
         mark_area,
     );
     hit(app, mark_area, Target::EntryMark { pane, index });
@@ -1503,7 +1591,7 @@ fn grouped(app: &mut App, frame: &mut Frame, area: Rect, pane: usize, palette: P
         _ => 1,
     };
     let entry_height = if mode == ViewMode::Icons {
-        zoom.tile_height()
+        zoom.grid_height(content.height.saturating_sub(1))
     } else {
         row_height(
             app,

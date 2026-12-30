@@ -70,6 +70,19 @@ pub fn hit(app: &mut App, rect: Rect, target: Target) {
         app.hits.push((rect, target));
     }
 }
+/// A popup can cover a caption without touching the image above it.
+/// Remove each intersecting overlay before compositing the final frame.
+fn cover_tiles(app: &mut App, area: Rect) {
+    app.icon_slots.retain(|s| !s.area.intersects(area));
+    app.tile_captions.retain(|s| !s.area.intersects(area));
+    if app
+        .preview_slot
+        .as_ref()
+        .is_some_and(|s| s.area.intersects(area))
+    {
+        app.preview_slot = None;
+    }
+}
 /// Equal cells with a single inert gutter. The same rectangles drive labels and input.
 fn cells<const N: usize>(row: Rect) -> [Rect; N] {
     let width = usize::from(row.width) + 1;
@@ -106,6 +119,7 @@ pub fn render(app: &mut App, frame: &mut Frame) {
     app.rename_area = None;
     app.terminal.area = Rect::default();
     app.icon_slots.clear();
+    app.tile_captions.clear();
     app.preview_slot = None;
     let palette = Palette::new(&app.settings);
     render_content(app, frame, palette);

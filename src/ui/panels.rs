@@ -138,14 +138,8 @@ pub fn render(app: &mut App, frame: &mut Frame, palette: Palette) {
         width,
         screen.height - 2,
     );
-    app.icon_slots
-        .retain(|slot| slot.area.intersection(area).is_empty());
-    if kind == PanelKind::Preview
-        || app
-            .preview_slot
-            .as_ref()
-            .is_some_and(|s| !s.area.intersection(area).is_empty())
-    {
+    cover_tiles(app, area);
+    if kind == PanelKind::Preview {
         app.preview_slot = None;
     }
     frame.render_widget(Clear, area);
