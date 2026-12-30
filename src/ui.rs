@@ -1,4 +1,5 @@
 mod batch;
+mod clipboard;
 mod columns;
 mod commands;
 mod conflicts;
@@ -108,6 +109,7 @@ pub fn render(app: &mut App, frame: &mut Frame) {
     app.preview_slot = None;
     let palette = Palette::new(&app.settings);
     render_content(app, frame, palette);
+    clipboard::path_hint(app, frame, palette);
     app.update_visible_folder_sizes();
     app.validate_marquee();
     app.validate_file_drag();
@@ -168,6 +170,7 @@ fn render_content(app: &mut App, frame: &mut Frame, palette: Palette) {
     app.file_areas = [Rect::default(); 2];
     app.drop_regions.clear();
     app.bookmark_drop_area = Rect::default();
+    app.clipboard_view.area = Rect::default();
     if matches!(app.dialog, Some(crate::app::Dialog::Conflict(_))) {
         conflicts::render(app, frame, palette);
         return;
@@ -684,15 +687,24 @@ fn places(app: &mut App, frame: &mut Frame, area: Rect, palette: Palette) {
     if inner.is_empty() {
         return;
     }
-    let headings = inner.height >= 15;
-    let footer = if inner.height >= 23 {
-        5
-    } else if inner.height >= 11 {
-        2
-    } else {
-        0
-    };
+    let path_hint = if inner.height >= 23 { 3 } else { 0 };
+    let hidden = u16::from(inner.height >= 11);
+    let available = inner.height.saturating_sub(path_hint + hidden);
+    let clip_height = clipboard::render(
+        app,
+        frame,
+        Rect {
+            y: inner.y + hidden,
+            height: available,
+            ..inner
+        },
+        None,
+        palette,
+    );
+    let footer = path_hint + hidden + clip_height;
+    let headings = inner.height.saturating_sub(footer) >= 10;
     let end = inner.bottom().saturating_sub(footer);
+    app.bookmark_drop_area.height = end.saturating_sub(area.y);
     let row = |y| Rect::new(inner.x, y, inner.width, 1);
     let images = app.icon_backend.supports_images()
         && app.settings.appearance.icon_mode == crate::preferences::IconMode::Images;
@@ -705,7 +717,7 @@ fn places(app: &mut App, frame: &mut Frame, area: Rect, palette: Palette) {
     } else {
         1
     };
-    let section_gap = u16::from(pitch == 1 && inner.height >= 17);
+    let section_gap = u16::from(pitch == 1 && inner.height.saturating_sub(footer) >= 13);
     let title_y = inner.y + (pitch - 1) + section_gap;
     let title = palette
         .text()
@@ -840,7 +852,7 @@ fn places(app: &mut App, frame: &mut Frame, area: Rect, palette: Palette) {
         );
         y += pitch;
     }
-    if footer > 0 {
+    if hidden > 0 {
         let rect = row(end);
         let label = format!(
             " {}  Скрытые  {}",
@@ -850,29 +862,14 @@ fn places(app: &mut App, frame: &mut Frame, area: Rect, palette: Palette) {
         frame.render_widget(Paragraph::new(label).style(palette.muted()), rect);
         hit(app, rect, Target::Action(Action::Hidden));
     }
-    if inner.height >= 23 {
-        let label = app
-            .clipboard
-            .as_ref()
-            .map(|c| {
-                format!(
-                    " Буфер: {} · {}",
-                    c.paths.len(),
-                    if c.cut {
-                        "вырезать"
-                    } else {
-                        "копия"
-                    }
-                )
-            })
-            .unwrap_or_else(|| " Буфер пуст".into());
+    if path_hint > 0 {
         frame.render_widget(
             Paragraph::new(format!(
-                "{label}\n\n {} — перейти",
+                " {} — перейти",
                 app.settings.shortcut(Action::Path)
             ))
             .style(palette.text().fg(palette.color("separator"))),
-            Rect::new(inner.x, inner.bottom() - 4, inner.width, 3),
+            row(inner.bottom() - 2),
         );
     }
 }

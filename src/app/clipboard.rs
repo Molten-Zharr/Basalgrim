@@ -2,6 +2,48 @@ use super::*;
 use crate::clipboard::service::{Event as ClipboardEvent, Incoming, Offer, Payload, Request};
 use std::collections::{HashMap, VecDeque};
 
+#[derive(Clone, Copy)]
+pub enum ClipboardControl {
+    Toggle,
+    Scroll(isize),
+    Item(usize),
+}
+
+#[derive(Default)]
+pub(crate) struct ClipboardView {
+    pub expanded: bool,
+    pub offset: usize,
+    pub page: usize,
+    pub area: Rect,
+    pub revision: u64,
+}
+
+pub(crate) enum ClipboardContents<'a> {
+    Empty,
+    Files(&'a Clipboard),
+    External(u64),
+    Reading,
+    Unavailable,
+}
+
+// Inspecting a foreign offer never installs it as the paste source. Only
+// an explicit Paste can capture a destination or start a file operation.
+enum Preview {
+    Reading { id: u64, version: u64 },
+    Files(Clipboard),
+    Local,
+    Unavailable,
+}
+
+fn clipboard_notice(files: &Clipboard) -> String {
+    let mode = if files.cut {
+        "перемещение"
+    } else {
+        "копирование"
+    };
+    format!("В буфере: {} · {mode}", files.paths.len())
+}
+
 #[derive(Default)]
 pub(super) struct Exchange {
     connecting: bool,
@@ -10,11 +52,119 @@ pub(super) struct Exchange {
     pub generation: u64,
     failed: bool,
     pending: Option<(u64, PathBuf)>,
+    preview: Option<Preview>,
     imported: Option<(u64, u64)>,
     queue: VecDeque<Request>,
     writes: HashMap<u64, (u64, bool)>,
 }
+impl Exchange {
+    fn writing_files(&self) -> bool {
+        self.writes
+            .values()
+            .any(|&(generation, text)| !text && generation == self.generation)
+    }
+}
 impl App {
+    pub(super) fn clipboard_preview_pending(&self) -> bool {
+        matches!(self.file_exchange.preview, Some(Preview::Reading { .. }))
+    }
+
+    pub(crate) fn clipboard_contents(&self) -> ClipboardContents<'_> {
+        use ClipboardContents::*;
+        let e = &self.file_exchange;
+        let local = self
+            .clipboard
+            .as_ref()
+            .filter(|c| !c.paths.is_empty())
+            .map_or(Empty, Files);
+        let Some(offer) = &e.offer else { return local };
+        if !e.enabled
+            || e.failed
+            || offer.local == Some(e.generation)
+            || e.writing_files()
+            || e.imported
+                .is_some_and(|(version, _)| version == offer.version)
+        {
+            return local;
+        }
+        if !offer.files {
+            return Empty;
+        }
+        match &e.preview {
+            Some(Preview::Files(files)) => Files(files),
+            Some(Preview::Local) => local,
+            Some(Preview::Reading { .. }) => Reading,
+            Some(Preview::Unavailable) => Unavailable,
+            None => External(offer.version),
+        }
+    }
+
+    fn reset_clipboard_view(&mut self, collapse: bool) {
+        if let Some(Preview::Reading { id, .. }) = self.file_exchange.preview.take() {
+            self.file_exchange
+                .queue
+                .retain(|r| !matches!(r, Request::Read { id: i } if *i == id));
+        }
+        self.clipboard_view.revision = self.token();
+        self.clipboard_view.offset = 0;
+        if collapse {
+            self.clipboard_view.expanded = false;
+        }
+    }
+
+    pub(super) fn clipboard_control(
+        &mut self,
+        panel: Option<u64>,
+        revision: u64,
+        control: ClipboardControl,
+    ) {
+        let current = match self.dialog {
+            None if self.design.sidebar_visible => None,
+            Some(Dialog::Panel(PanelKind::Places)) => Some(self.design.panel_token),
+            _ => return,
+        };
+        if panel != current || self.clipboard_view.revision != revision {
+            return;
+        }
+        match control {
+            ClipboardControl::Toggle => {
+                // A short sidebar has room only for the disclosure. Open
+                // the same list in Places without requiring a second click.
+                if panel.is_none() && self.clipboard_view.page == 0 {
+                    self.open_panel(PanelKind::Places);
+                    if self.clipboard_view.expanded {
+                        return;
+                    }
+                } else if self.clipboard_view.expanded {
+                    self.reset_clipboard_view(true);
+                    return;
+                }
+                match self.clipboard_contents() {
+                    ClipboardContents::Files(_) => {}
+                    ClipboardContents::External(version) if !self.clipboard_reads_pending() => {
+                        let id = self.token();
+                        self.file_exchange.preview = Some(Preview::Reading { id, version });
+                        self.file_exchange.queue.push_back(Request::Read { id });
+                    }
+                    _ => return,
+                }
+                self.clipboard_view.revision = self.token();
+                self.clipboard_view.expanded = true;
+            }
+            ClipboardControl::Scroll(delta) if self.clipboard_view.expanded => {
+                if let ClipboardContents::Files(files) = self.clipboard_contents() {
+                    let max = files.paths.len().saturating_sub(self.clipboard_view.page);
+                    self.clipboard_view.offset = self
+                        .clipboard_view
+                        .offset
+                        .saturating_add_signed(delta)
+                        .min(max);
+                }
+            }
+            _ => {}
+        }
+    }
+
     pub fn clipboard_connecting(&mut self) {
         self.file_exchange.connecting = true;
     }
@@ -51,8 +201,10 @@ impl App {
         })
     }
     pub(super) fn files_copied(&mut self, clip: Clipboard) {
+        self.reset_clipboard_view(false);
         let generation = self.token();
         self.cancel_clipboard_read();
+        self.message(clipboard_notice(&clip), false);
         let writes = &mut self.file_exchange.writes;
         self.file_exchange.queue.retain(|r| {
             if let Request::Write {
@@ -91,6 +243,9 @@ impl App {
         });
     }
     pub(super) fn clipboard_pruned(&mut self) {
+        if matches!(self.clipboard_contents(), ClipboardContents::Empty) {
+            self.reset_clipboard_view(true);
+        }
         if self.file_exchange.enabled && self.file_exchange.imported.is_none() {
             self.export_files(Some(self.file_exchange.generation));
         }
@@ -100,6 +255,9 @@ impl App {
             return;
         }
         if self.file_exchange.enabled && !self.file_exchange.failed {
+            if self.clipboard_preview_pending() {
+                self.reset_clipboard_view(true);
+            }
             let id = self.token();
             self.file_exchange.pending = Some((id, self.tab().cwd.clone()));
             // A second Paste supersedes an unread request and retains its own destination.
@@ -127,10 +285,10 @@ impl App {
     }
     pub(super) fn cancel_clipboard_read(&mut self) -> bool {
         let pending = self.file_exchange.pending.take().is_some();
-        self.file_exchange
-            .queue
-            .retain(|r| !matches!(r, Request::Read { .. }));
         if pending {
+            self.file_exchange
+                .queue
+                .retain(|r| !matches!(r, Request::Read { .. }));
             self.message("Вставка отменена", false);
         }
         pending
@@ -145,6 +303,7 @@ impl App {
                         self.export_files(None);
                     }
                 } else {
+                    self.reset_clipboard_view(true);
                     if let Some(paste) = &self.text_paste {
                         self.finish_text_paste(
                             paste.id,
@@ -172,7 +331,24 @@ impl App {
                     // Native support is optional; keep the internal clipboard and text fallback.
                 }
             }
-            ClipboardEvent::Offer(offer) => self.file_exchange.offer = Some(offer),
+            ClipboardEvent::Offer(offer) => {
+                if self.file_exchange.offer.as_ref() != Some(&offer) {
+                    if offer.local.is_none() && !self.file_exchange.writing_files() {
+                        self.reset_clipboard_view(true);
+                        if let Some(clip) = &self.clipboard
+                            && self.notice == clipboard_notice(clip)
+                        {
+                            self.message(
+                                format!("{} — выход", self.settings.shortcut(Action::Quit)),
+                                false,
+                            );
+                        }
+                    } else if self.file_exchange.preview.is_some() {
+                        self.reset_clipboard_view(false);
+                    }
+                }
+                self.file_exchange.offer = Some(offer);
+            }
             ClipboardEvent::Text { id, result } => self.finish_text_paste(id, result),
             ClipboardEvent::Written { id, result } => {
                 let Some((generation, text)) = self.file_exchange.writes.remove(&id) else {
@@ -194,6 +370,27 @@ impl App {
                 }
             }
             ClipboardEvent::Read { id, result } => {
+                if let Some(Preview::Reading {
+                    id: current,
+                    version,
+                }) = self.file_exchange.preview
+                    && current == id
+                {
+                    self.file_exchange.preview = Some(match result {
+                        Ok(Incoming::External {
+                            stamp,
+                            files: Some(files),
+                        }) if stamp.0 == version && !files.paths.is_empty() => {
+                            Preview::Files(files)
+                        }
+                        Ok(Incoming::Local(g)) if g == self.file_exchange.generation => {
+                            Preview::Local
+                        }
+                        _ => Preview::Unavailable,
+                    });
+                    self.clipboard_view.revision = self.token();
+                    return;
+                }
                 if !self
                     .file_exchange
                     .pending
@@ -214,6 +411,7 @@ impl App {
                         files: Some(files),
                     }) => {
                         if self.file_exchange.imported != Some(stamp) {
+                            self.reset_clipboard_view(false);
                             self.file_exchange.generation = self.token();
                             self.file_exchange.imported = Some(stamp);
                             self.clipboard = Some(files);
@@ -259,7 +457,7 @@ impl App {
     }
     #[cfg(feature = "file-clipboard")]
     pub fn pump_clipboard(&mut self, runtime: &crate::clipboard::native::Runtime) {
-        if !self.clipboard_reads_pending() {
+        if !self.clipboard_reads_pending() && !self.clipboard_preview_pending() {
             runtime.cancel_reads();
         }
         if !self.text_paste_pending() {

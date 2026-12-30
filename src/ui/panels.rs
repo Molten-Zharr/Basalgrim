@@ -199,12 +199,13 @@ pub fn render(app: &mut App, frame: &mut Frame, palette: Palette) {
                 },
             ));
         }
-        let body = Rect::new(
+        let mut body = Rect::new(
             inner.x,
             inner.y,
             inner.width,
             inner.height.saturating_sub(2),
         );
+        body.height -= clipboard::render(app, frame, body, Some(token), palette);
         let pitch = if body.height >= 20 { 2 } else { 1 };
         let page = usize::from(body.height.div_ceil(pitch)).max(1);
         app.design.panel_max = rows.len().saturating_sub(1);

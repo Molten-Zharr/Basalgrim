@@ -275,6 +275,11 @@ impl App {
                     Some(Target::QuickAccessScroll(delta)) if self.dialog.is_none() => {
                         self.scroll_quick_access(delta)
                     }
+                    Some(Target::Clipboard {
+                        panel,
+                        revision,
+                        control,
+                    }) => self.clipboard_control(panel, revision, control),
                     Some(Target::PanelOpen(kind)) if self.dialog.is_none() => self.open_panel(kind),
                     Some(Target::PanelClose(token))
                         if matches!(self.dialog, Some(Dialog::Panel(_)))
@@ -625,6 +630,18 @@ impl App {
                     }
                     _ => {}
                 }
+            }
+            Input::Scroll { x, y, delta }
+                if self.clipboard_view.expanded
+                    && self.clipboard_view.area.contains(Position::new(x, y))
+                    && matches!(self.dialog, None | Some(Dialog::Panel(PanelKind::Places))) =>
+            {
+                let panel = self.dialog.is_some().then_some(self.design.panel_token);
+                self.clipboard_control(
+                    panel,
+                    self.clipboard_view.revision,
+                    ClipboardControl::Scroll(delta as isize),
+                );
             }
             Input::Scroll { delta, .. } if matches!(self.dialog, Some(Dialog::Panel(_))) => {
                 self.panel_scroll(delta as isize * 3)

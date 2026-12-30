@@ -30,6 +30,8 @@ mod terminal;
 pub use batch::BatchRenameView;
 pub use search::{SearchScope, SearchView};
 mod clipboard;
+pub(crate) use clipboard::ClipboardContents;
+pub use clipboard::ClipboardControl;
 mod commands;
 mod conflicts;
 pub use conflicts::ConflictDialog;
@@ -179,6 +181,11 @@ pub enum Target {
         panel: Option<u64>,
     },
     QuickAccessScroll(isize),
+    Clipboard {
+        panel: Option<u64>,
+        revision: u64,
+        control: ClipboardControl,
+    },
     PlacesRow {
         revision: u64,
         index: usize,
@@ -435,6 +442,7 @@ pub struct App {
     reveal: Option<path::Reveal>,
     pub batch: Option<BatchRenameView>,
     pub clipboard: Option<Clipboard>,
+    pub(crate) clipboard_view: clipboard::ClipboardView,
     file_exchange: clipboard::Exchange,
     text_copy: Option<crate::clipboard::TextCopy>,
     text_copy_token: u64,
@@ -574,6 +582,7 @@ impl App {
             reveal: None,
             batch: None,
             clipboard: None,
+            clipboard_view: Default::default(),
             file_exchange: Default::default(),
             text_copy: None,
             text_copy_token: 0,
@@ -722,6 +731,7 @@ impl App {
             || self.network.working.is_some()
             || self.detail_view.as_ref().is_some_and(|v| v.loading)
             || self.clipboard_reads_pending()
+            || self.clipboard_preview_pending()
             || self.history_storage.loading
             || self.address.is_some()
             || !self.folder_sizes.result.done

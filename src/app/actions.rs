@@ -211,18 +211,6 @@ impl App {
             Action::Copy | Action::Cut => {
                 let paths = self.tab().targets();
                 if !paths.is_empty() {
-                    self.message(
-                        format!(
-                            "В буфере: {} · {}",
-                            paths.len(),
-                            if action == Action::Cut {
-                                "перемещение"
-                            } else {
-                                "копирование"
-                            }
-                        ),
-                        false,
-                    );
                     self.files_copied(Clipboard {
                         paths,
                         cut: action == Action::Cut,
