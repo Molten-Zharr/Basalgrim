@@ -43,9 +43,9 @@ impl Palette {
             unreachable!("Palette colors are RGB")
         };
         let opacity = if self.light() || background == self.color("selected_file_background") {
-            78u16
+            84u16
         } else {
-            64
+            73
         };
         let blend =
             |fg, bg| ((u16::from(fg) * opacity + u16::from(bg) * (100 - opacity)) / 100) as u8;

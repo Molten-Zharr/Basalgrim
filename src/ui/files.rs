@@ -1,4 +1,5 @@
 use super::*;
+use crate::preferences::TilePart;
 use ratatui::{
     layout::Alignment,
     style::Style,
@@ -557,9 +558,9 @@ pub(super) fn shorten_name(name: &str, width: usize) -> String {
 }
 
 fn grid(app: &mut App, frame: &mut Frame, area: Rect, pane: usize, palette: Palette) {
-    let zoom = app.settings.file_zoom[pane];
-    let columns = zoom.grid_columns(area.width);
-    let height = zoom.grid_height(area.height);
+    let layout = TileLayout::new(app, pane, area);
+    let columns = layout.columns;
+    let height = layout.height;
     let rows = (usize::from(area.height) / height).max(1);
     let count = columns * rows;
     let tab = app.file_tab_mut(pane);
@@ -603,7 +604,7 @@ fn grid(app: &mut App, frame: &mut Frame, area: Rect, pane: usize, palette: Pale
             right - left,
             (height as u16).min(area.height.saturating_sub((row * height) as u16)),
         );
-        draw_tile(app, frame, rect, pane, index, palette);
+        draw_tile(app, frame, rect, pane, index, layout, palette);
     }
 }
 fn name_suffix(app: &App, pane: usize, entry: &fs::Entry, width: u16, show_size: bool) -> String {
@@ -628,33 +629,113 @@ fn size_text(app: &App, pane: usize, entry: &fs::Entry) -> String {
 // "31.12.26 23:59 ≈1023.9 MiB" fits even when the middle dot has to go.
 const DATE_SIZE_WIDTH: usize = 26;
 
-struct CaptionLayout {
+#[derive(Clone, Copy)]
+struct TileLayout {
     columns: usize,
-    scale: u16,
-    rows: u16,
+    height: usize,
+    base: u16,
+    name_size: u16,
+    details_size: u16,
+    details_columns: usize,
+    detail_lines: u16,
+    gap: bool,
+    sample: bool,
 }
 
-impl CaptionLayout {
-    fn new(app: &App, pane: usize) -> Self {
-        // A terminal owns its cell size. In the native window keep the small
-        // print near 11 logical pixels until the main font is large enough.
-        let scale = if app.icon_backend == crate::icons::IconBackend::Gui {
-            (11 * 100 / app.settings.appearance.font_size.max(1)).clamp(55, 90)
+impl TileLayout {
+    fn new(app: &App, pane: usize, area: Rect) -> Self {
+        let zoom = app.settings.file_zoom[pane];
+        let appearance = &app.settings.appearance;
+        let gui = app.icon_backend == crate::icons::IconBackend::Gui;
+        let base = appearance.font_size.max(1);
+        let (name_size, details_size) = if gui {
+            (
+                TilePart::Name.value(appearance),
+                TilePart::Details.value(appearance),
+            )
         } else {
-            100
+            // Text in a terminal always occupies whole terminal cells.
+            (base, base)
         };
-        // Use the narrowest cell for the entire pane. Rounding the column
-        // boundaries must not change the date format or move the next label.
-        let band = (usize::from(app.file_areas[pane].width) / app.file_tab(pane).columns.max(1))
-            .saturating_sub(2);
-        let columns = band * 100 / usize::from(scale);
-        let compact = band < DATE_SIZE_WIDTH && columns >= DATE_SIZE_WIDTH;
+        let scale = usize::from(appearance.tile_sizes.icon_percent);
+        let reserved = if gui && zoom.tile_width() < DATE_SIZE_WIDTH {
+            3
+        } else {
+            4
+        };
+        let natural = zoom
+            .grid_height(area.height)
+            .saturating_sub(reserved)
+            .max(1);
+        let image_rows = ((natural * scale + 50) / 100).max(1);
+        // Grow the cell before truncating a timestamp or squeezing the image
+        // against the mark control. Keep the existing zoom for smaller sizes.
+        let min_width = usize::from(
+            (14 * details_size)
+                .div_ceil(base)
+                .max((8 * name_size).div_ceil(base)),
+        ) + 2;
+        let min_width = if image_rows > natural {
+            // Cells are roughly twice as high as they are wide. Allow one
+            // cell of rounding on either side before removing a column.
+            min_width.max(2 * image_rows + 4)
+        } else {
+            min_width
+        };
+        let columns = zoom
+            .grid_columns(area.width)
+            .min((usize::from(area.width) / min_width).max(1));
+        let band = (usize::from(area.width) / columns).saturating_sub(2);
+        let details_columns = band * usize::from(base) / usize::from(details_size);
+        let compact = band < DATE_SIZE_WIDTH && details_columns >= DATE_SIZE_WIDTH;
+        let detail_lines = if compact { 1 } else { 2 };
+        let lines = detail_lines + u16::from(app.file_tab(pane).filtered());
+        let text_rows = name_size.div_ceil(base) + (lines * details_size).div_ceil(base).max(lines);
+        // The extra blank row is optional. Do not lose an entire row of files
+        // to padding when increasing a label by a single pixel.
+        let available = usize::from(area.height).max(1);
+        let body = image_rows + usize::from(text_rows);
+        let gap = available > body && available / body == available / (body + 1);
+        let height = (body + usize::from(gap)).min(available);
         Self {
             columns,
-            scale,
-            rows: if compact { 1 } else { 2 },
+            height,
+            base,
+            name_size,
+            details_size,
+            details_columns,
+            detail_lines,
+            gap,
+            sample: false,
         }
     }
+}
+
+/// Preview the actual focused entry with the same renderer as the pane.
+/// It has no mark, drag, selection or file-action targets.
+pub(super) fn tile_sample(app: &mut App, frame: &mut Frame, area: Rect, palette: Palette) {
+    let pane = app.active;
+    let tab = app.file_tab(pane);
+    if tab.selected >= tab.visible.len() || area.height < 6 || area.width < 18 {
+        return;
+    }
+    let index = tab.selected;
+    menu::heading(frame, Rect { height: 1, ..area }, "Пример", palette);
+    let body = Rect::new(area.x, area.y + 2, area.width, area.height - 2);
+    let viewport = app.settings_view.sample_viewport;
+    let viewport = if viewport.is_empty() { body } else { viewport };
+    let mut layout = TileLayout::new(app, pane, viewport);
+    layout.sample = true;
+    let width = (viewport.width / layout.columns as u16).clamp(18, body.width);
+    layout.details_columns =
+        usize::from(width - 2) * usize::from(layout.base) / usize::from(layout.details_size);
+    let rect = Rect::new(
+        body.x + (body.width - width) / 2,
+        body.y,
+        width,
+        (layout.height as u16).clamp(4, body.height),
+    );
+    draw_tile(app, frame, rect, pane, index, layout, palette);
 }
 
 fn tile_details(app: &App, pane: usize, entry: &fs::Entry, width: usize, rows: u16) -> [String; 2] {
@@ -717,7 +798,7 @@ fn tile_caption(
     pane: usize,
     index: usize,
     area: Rect,
-    layout: CaptionLayout,
+    layout: TileLayout,
     palette: Palette,
 ) {
     if area.is_empty() {
@@ -727,14 +808,24 @@ fn tile_caption(
     let entry = &tab.entries[tab.visible[index]];
     let base = row_style(app, pane, index, palette);
     let [r, g, b] = palette.tile_detail(base.bg.unwrap_or(palette.color("background")));
-    let columns = layout.columns;
-    let details = area.height.saturating_sub(u16::from(tab.filtered()));
-    let mut lines = Vec::with_capacity(usize::from(area.height));
+    let columns = layout.details_columns;
+    let details = area
+        .height
+        .saturating_sub(u16::from(tab.filtered()))
+        .min(layout.detail_lines);
+    let mut lines = Vec::with_capacity(3);
     if details > 0 {
+        // Prefer a single full-size date and size over two shrunken lines in
+        // a short window. If they cannot fit together, keep both values.
+        let room = u32::from(area.height) * u32::from(layout.base);
+        let wanted =
+            u32::from(details + u16::from(tab.filtered())) * u32::from(layout.details_size);
+        let rows = if room < wanted { 1 } else { details };
         lines.extend(
-            tile_details(app, pane, entry, columns, details)
+            tile_details(app, pane, entry, columns, rows)
                 .into_iter()
-                .take(details.into()),
+                .take(details.into())
+                .filter(|text| !text.is_empty()),
         );
     }
     if tab.filtered() {
@@ -745,15 +836,15 @@ fn tile_caption(
             *line = shorten_name(line, columns);
         }
     }
+    let style = base.fg(ratatui::style::Color::Rgb(r, g, b));
     if app.icon_backend == crate::icons::IconBackend::Gui {
         app.tile_captions.push(crate::view::TileCaption {
             area,
             lines,
-            foreground: [r, g, b],
-            scale_percent: layout.scale,
+            style,
+            font_size: layout.details_size,
         });
     } else {
-        let style = base.fg(ratatui::style::Color::Rgb(r, g, b));
         for (i, label) in lines.iter().enumerate() {
             let row = Rect::new(area.x, area.y + i as u16, area.width, 1);
             frame.render_widget(Paragraph::new(label.as_str()).centered().style(style), row);
@@ -794,13 +885,13 @@ fn draw_tile(
     rect: Rect,
     pane: usize,
     index: usize,
+    layout: TileLayout,
     palette: Palette,
 ) {
     if rect.is_empty() {
         return;
     }
     let filtered = app.file_tab(pane).filtered();
-    let caption = CaptionLayout::new(app, pane);
     if rect.height < 3 || (filtered && rect.height < 4) {
         draw_name_row(
             app,
@@ -817,7 +908,7 @@ fn draw_tile(
                 Block::default().style(row_style(app, pane, index, palette)),
                 info,
             );
-            tile_caption(app, frame, pane, index, info, caption, palette);
+            tile_caption(app, frame, pane, index, info, layout, palette);
             hit(app, info, Target::Entry { pane, index });
         }
         return;
@@ -836,18 +927,23 @@ fn draw_tile(
     } else {
         palette.color("folder_path")
     });
-    let path_rows = u16::from(filtered);
-    let gap = u16::from(rect.height >= 6 + path_rows);
-    let detail_rows = if rect.height >= 4 + path_rows {
-        caption.rows
-    } else {
-        1
-    };
+    // At the bottom of a group only a partial tile may remain. Keep room
+    // for the icon, filename and, when filtered, the containing directory.
+    let name_rows = layout
+        .name_size
+        .div_ceil(layout.base)
+        .min(rect.height - 2 - u16::from(filtered));
+    let lines = layout.detail_lines + u16::from(filtered);
+    let detail_rows = (layout.details_size * lines)
+        .div_ceil(layout.base)
+        .max(lines)
+        .min(rect.height - name_rows - 1);
+    let gap = u16::from(layout.gap && rect.height >= name_rows + detail_rows + 3);
     let icon_area = Rect::new(
         rect.x,
         rect.y,
         rect.width,
-        rect.height - 1 - detail_rows - path_rows - gap,
+        rect.height - name_rows - detail_rows - gap,
     );
     let slot = if symbol.is_none()
         && !icon_area.is_empty()
@@ -887,8 +983,14 @@ fn draw_tile(
     if rect.height > 0 && rect.width > 2 {
         let prefix = if marked { "● " } else { "" };
         let label_width = rect.width - 2;
+        let scaled = layout.name_size != layout.base && !renaming;
+        let capacity = if scaled {
+            (u32::from(label_width) * u32::from(layout.base) / u32::from(layout.name_size)) as u16
+        } else {
+            label_width
+        };
         let tag = if !renaming {
-            folder_tag(decoration, label_width)
+            folder_tag(decoration, capacity)
         } else {
             String::new()
         };
@@ -896,10 +998,10 @@ fn draw_tile(
             app,
             pane,
             entry,
-            label_width.saturating_sub((tag.width() + prefix.width()) as u16),
+            capacity.saturating_sub((tag.width() + prefix.width()) as u16),
             false,
         );
-        let name_width = usize::from(label_width).saturating_sub(prefix.width() + suffix.width());
+        let name_width = usize::from(capacity).saturating_sub(prefix.width() + suffix.width());
         let row = Rect::new(rect.x + 1, rect.y + icon_area.height, label_width, 1);
         if renaming && let Some(crate::app::Dialog::Edit { text, .. }) = &app.dialog {
             // Use the same centered origin as the ordinary label. Reserve
@@ -932,33 +1034,45 @@ fn draw_tile(
                     name_width.saturating_sub(tag.width())
                 )
             );
-            frame.render_widget(
-                Paragraph::new(label).alignment(Alignment::Center).style(
-                    typeahead_style(
-                        app,
-                        pane,
-                        index,
-                        if decoration.and_then(|d| d.style.color).is_some() {
-                            base.fg(color)
-                        } else {
-                            base
-                        },
-                    )
-                    .add_modifier(Modifier::BOLD),
-                ),
-                row,
-            );
+            let style = if decoration.and_then(|d| d.style.color).is_some() {
+                base.fg(color)
+            } else {
+                base
+            };
+            let style = typeahead_style(app, pane, index, style).add_modifier(Modifier::BOLD);
+            if scaled {
+                app.tile_captions.push(crate::view::TileCaption {
+                    area: Rect {
+                        height: name_rows,
+                        ..row
+                    },
+                    lines: vec![label],
+                    style,
+                    font_size: layout.name_size,
+                });
+            } else {
+                frame.render_widget(Paragraph::new(label).centered().style(style), row);
+            }
         }
     }
     let info = Rect::new(
         rect.x + 1,
-        icon_area.bottom() + 1,
+        icon_area.bottom() + name_rows,
         rect.width.saturating_sub(2),
-        detail_rows + path_rows,
+        detail_rows,
     );
-    tile_caption(app, frame, pane, index, info, caption, palette);
+    tile_caption(app, frame, pane, index, info, layout, palette);
     if rename_area.is_some() {
         app.rename_area = rename_area;
+    }
+    if layout.sample {
+        app.icon_slots.extend(slot.map(|mut slot| {
+            if app.file_tab(pane).archive.is_some() {
+                slot.source = None;
+            }
+            slot
+        }));
+        return;
     }
     app.icon_slots.extend(slot);
     hit(app, rect, Target::Entry { pane, index });
@@ -1582,16 +1696,25 @@ fn grouped(app: &mut App, frame: &mut Frame, area: Rect, pane: usize, palette: P
     if content.is_empty() {
         return;
     }
-    let zoom = app.settings.file_zoom[pane];
+    let tiles = (mode == ViewMode::Icons).then(|| {
+        TileLayout::new(
+            app,
+            pane,
+            Rect {
+                height: content.height.saturating_sub(1),
+                ..content
+            },
+        )
+    });
     let columns = match mode {
-        ViewMode::Icons => zoom.grid_columns(area.width),
+        ViewMode::Icons => tiles.unwrap().columns,
         ViewMode::Columns => usize::from(app.settings.view_columns)
             .min(usize::from(area.width) / 12)
             .max(1),
         _ => 1,
     };
-    let entry_height = if mode == ViewMode::Icons {
-        zoom.grid_height(content.height.saturating_sub(1))
+    let entry_height = if let Some(layout) = tiles {
+        layout.height
     } else {
         row_height(
             app,
@@ -1664,8 +1787,8 @@ fn grouped(app: &mut App, frame: &mut Frame, area: Rect, pane: usize, palette: P
                 right - left,
                 (entry_height as u16).min(content.height.saturating_sub(row as u16)),
             );
-            if mode == ViewMode::Icons {
-                draw_tile(app, frame, r, pane, index, palette);
+            if let Some(layout) = tiles {
+                draw_tile(app, frame, r, pane, index, layout, palette);
             } else {
                 let body = row_body(app, frame, r, pane, index, palette);
                 draw_name_row(app, frame, body, pane, index, palette, false);

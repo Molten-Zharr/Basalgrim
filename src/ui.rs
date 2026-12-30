@@ -201,15 +201,15 @@ fn render_content(app: &mut App, frame: &mut Frame, palette: Palette) {
         dialogs::render(app, frame, palette);
         return;
     }
-    if matches!(
-        app.dialog,
-        Some(crate::app::Dialog::Settings)
-            | Some(crate::app::Dialog::CaptureBinding { .. })
-            | Some(crate::app::Dialog::Edit {
-                kind: crate::app::EditKind::Setting(_),
-                ..
-            })
-    ) {
+    let settings = match &app.dialog {
+        Some(crate::app::Dialog::Settings | crate::app::Dialog::CaptureBinding { .. }) => true,
+        Some(crate::app::Dialog::Edit {
+            kind: crate::app::EditKind::Setting(edit),
+            ..
+        }) => !matches!(edit, crate::app::SettingsEdit::TileSize(_, Some(_))),
+        _ => false,
+    };
+    if settings {
         settings::render(app, frame, palette);
         dialogs::render(app, frame, palette);
         return;

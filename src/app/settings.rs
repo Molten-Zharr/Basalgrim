@@ -3,7 +3,7 @@ use crate::{
     input::{self, Key, KeyPress},
     preferences::{
         self, Appearance, BorderWeight, Corners, FontFace, IconMode, MAX_FONT_SIZE, MIN_FONT_SIZE,
-        PanelMode, Theme,
+        PanelMode, Theme, TilePart,
     },
 };
 
@@ -75,6 +75,7 @@ pub struct SettingsView {
     pub offset: usize,
     pub capacity: usize,
     pub parameters_area: Rect,
+    pub sample_viewport: Rect,
     pub tabs_area: Rect,
     pub modifiers: [bool; 3],
     pub binding_offset: usize,
@@ -87,6 +88,7 @@ pub enum SettingsEdit {
     PaletteImport(Theme),
     PaletteExport(crate::appearance::PaletteFile),
     FontSize,
+    TileSize(TilePart, Option<ViewMenu>),
     TypeaheadTimeout,
     Color { theme: Theme, token: String },
 }
@@ -98,6 +100,9 @@ impl SettingsEdit {
             Self::PaletteImport(_) => "Импорт палитры · полный путь JSON",
             Self::PaletteExport(_) => "Экспорт палитры · новый JSON-файл",
             Self::FontSize => "Размер шрифта · 10–32",
+            Self::TileSize(TilePart::Icon, _) => "Масштаб значка · 50-200%",
+            Self::TileSize(TilePart::Name, _) => "Имя файла · 10-32 пикс.",
+            Self::TileSize(TilePart::Details, _) => "Дата и размер · 10-32 пикс.",
             Self::TypeaheadTimeout => "Сброс набора · секунды (0,1–30)",
             Self::Color { .. } => "Цвет · #RRGGBB",
         }
@@ -117,6 +122,8 @@ pub enum SettingControl {
     RetrySessionSave,
     IconMode,
     Thumbnails,
+    TileSize(TilePart),
+    ResetTileSizes,
     Theme(Theme),
     ResetAppearance,
     Color(String),
@@ -141,6 +148,25 @@ fn cycle<T: Copy + PartialEq>(current: T, all: &[T], direction: isize) -> T {
     all[(index + direction).rem_euclid(all.len() as isize) as usize]
 }
 impl App {
+    pub(super) fn edit_tile_size(&mut self, part: TilePart, origin: Option<ViewMenu>) {
+        let text = part.value(&self.settings.appearance).to_string();
+        let len = text.len();
+        self.begin_edit(
+            EditKind::Setting(SettingsEdit::TileSize(part, origin)),
+            text,
+            0..len,
+        );
+    }
+
+    pub(super) fn setting_parent(&self, edit: &SettingsEdit) -> Option<Dialog> {
+        match edit {
+            SettingsEdit::TileSize(_, Some(menu)) => {
+                menu.valid(self).then(|| Dialog::View(menu.clone()))
+            }
+            _ => Some(Dialog::Settings),
+        }
+    }
+
     pub fn settings_rows(&self) -> Vec<SettingRow> {
         let mut rows = Vec::new();
         let mut push =
@@ -357,6 +383,38 @@ impl App {
                         None,
                     );
                     push("Миниатюры файлов".into(), if self.settings.appearance.thumbnails { "Включены" } else { "Выключены" }.into(), "Изображения и кадры видео вместо иконок в сетке и списке. Нужны режим иконок «Изображения» и поддержка графики; для видео — FFmpeg. Панель предпросмотра работает независимо.".into(), SettingControl::Thumbnails, true, None);
+                    let gui = self.icon_backend == crate::icons::IconBackend::Gui;
+                    for part in TilePart::ALL {
+                        let description = match part {
+                            TilePart::Icon => {
+                                "От 50 до 200% в режиме «Значки». Enter для точного значения."
+                            }
+                            _ if !gui => "Для окна Basalgrim. В терминале шрифт задает терминал.",
+                            TilePart::Name => {
+                                "Шрифт имени в режиме «Значки». Введите от 10 до 32 пикселей."
+                            }
+                            TilePart::Details => {
+                                "Шрифт даты, размера и пути. Введите от 10 до 32 пикселей."
+                            }
+                        };
+                        push(
+                            part.label(gui).into(),
+                            part.display(&self.settings.appearance),
+                            description.into(),
+                            SettingControl::TileSize(part),
+                            true,
+                            None,
+                        );
+                    }
+                    push(
+                        "Размеры в сетке".into(),
+                        "Сбросить".into(),
+                        "Вернуть масштаб 100% и подобрать оба шрифта по размеру текста интерфейса."
+                            .into(),
+                        SettingControl::ResetTileSizes,
+                        false,
+                        None,
+                    );
                 }
                 SettingsTab::Presets => {
                     for theme in Theme::ALL {
@@ -496,6 +554,12 @@ impl App {
                 return;
             }
             SettingControl::Thumbnails => appearance.thumbnails = !appearance.thumbnails,
+            SettingControl::TileSize(part) if !activate => part.adjust(appearance, direction),
+            SettingControl::TileSize(part) => {
+                self.edit_tile_size(part, None);
+                return;
+            }
+            SettingControl::ResetTileSizes => appearance.tile_sizes = Default::default(),
             SettingControl::IconMode => {
                 appearance.icon_mode = cycle(appearance.icon_mode, &IconMode::ALL, direction)
             }
@@ -573,6 +637,18 @@ impl App {
                     },
                     self.settings.appearance.theme,
                 );
+            }
+            SettingsEdit::TileSize(part, _) => {
+                let (min, max) = part.bounds();
+                let Some(value) = text
+                    .trim()
+                    .parse::<u16>()
+                    .ok()
+                    .filter(|n| (min..=max).contains(n))
+                else {
+                    anyhow::bail!("Введите целое число от {min} до {max}");
+                };
+                part.set(&mut self.settings.appearance.tile_sizes, value);
             }
             SettingsEdit::FontSize => {
                 let size = text

@@ -68,7 +68,12 @@ pub fn compose_view(
 ) -> anyhow::Result<Vec<u8>> {
     let mut rgb = compose_icons(backend, &app.icon_slots, icons)?;
     for caption in &app.tile_captions {
-        draw_caption(backend, &mut rgb, caption);
+        draw_caption(
+            backend,
+            &mut rgb,
+            caption,
+            app.settings.appearance.font_size,
+        );
     }
     finish_frame(
         backend,
@@ -84,16 +89,26 @@ fn draw_caption(
     backend: &SoftBackend<CellFont>,
     rgb: &mut [u8],
     caption: &crate::view::TileCaption,
+    base_size: u16,
 ) {
+    use ratatui::style::{Color, Modifier};
     use soft_ratatui::rusttype::{Scale, point};
     let area = caption.area.intersection(backend.buffer.area);
-    if area.is_empty() {
+    if area.is_empty() || caption.lines.is_empty() {
         return;
     }
-    let face = &backend.raster_backend.inner.font_regular;
+    let Some(Color::Rgb(r, g, b)) = caption.style.fg else {
+        return;
+    };
+    let ink = [r, g, b];
+    let fonts = &backend.raster_backend.inner;
+    let bold = caption.style.add_modifier.contains(Modifier::BOLD);
+    let face = if bold { fonts.font_bold.as_ref() } else { None }.unwrap_or(&fonts.font_regular);
     let height = backend.char_height as f32;
-    let size = (height * f32::from(caption.scale_percent) / 100.0)
+    let line_height = height * f32::from(area.height) / caption.lines.len() as f32;
+    let size = (height * f32::from(caption.font_size) / f32::from(base_size.max(1)))
         .round()
+        .min(line_height.floor())
         .max(1.0);
     let scale = Scale::uniform(size);
     let left = (usize::from(area.x) * backend.char_width) as i32;
@@ -102,9 +117,16 @@ fn draw_caption(
     let bottom = (usize::from(area.bottom()) * backend.char_height) as i32;
     let stride = backend.get_pixmap_width();
     let ascent = face.v_metrics(scale).ascent;
-    let leading = ((height - size) * 0.25).round();
+    let leading = ((height - size).max(0.) * 0.25)
+        .round()
+        .min(line_height - size);
+    let top_padding = if bold {
+        ((line_height - size) / 2.).round()
+    } else {
+        leading
+    };
     for (i, text) in caption.lines.iter().enumerate() {
-        let baseline = leading + ascent + i as f32 * (size + leading);
+        let baseline = top_padding + ascent + i as f32 * (size + leading);
         let glyphs: Vec<_> = face.layout(text, scale, point(0., baseline)).collect();
         let Some(last) = glyphs.last() else { continue };
         let width = last.position().x + last.unpositioned().h_metrics().advance_width;
@@ -120,11 +142,18 @@ fn draw_caption(
                     return;
                 }
                 let start = (y as usize * stride + x as usize) * 3;
-                for (channel, ink) in rgb[start..start + 3].iter_mut().zip(caption.foreground) {
+                for (channel, ink) in rgb[start..start + 3].iter_mut().zip(ink) {
                     let bg = f32::from(*channel);
                     *channel = (bg + (f32::from(ink) - bg) * coverage).round() as u8;
                 }
             });
+        }
+        if caption.style.add_modifier.contains(Modifier::UNDERLINED) {
+            let y = (top + baseline.ceil() as i32 + 1).min(bottom - 1);
+            for x in origin.max(left)..(origin + width.ceil() as i32).min(right) {
+                let start = (y as usize * stride + x as usize) * 3;
+                rgb[start..start + 3].copy_from_slice(&ink);
+            }
         }
     }
 }

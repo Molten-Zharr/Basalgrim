@@ -259,6 +259,9 @@ impl App {
                     Some(Target::ViewColumns { token, delta }) => {
                         self.view_control(token, None, delta)
                     }
+                    Some(Target::ViewTileSize { token, part, delta }) => {
+                        self.view_tile_size(token, part, delta)
+                    }
                     Some(Target::FileColumns {
                         owner,
                         request,

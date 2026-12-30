@@ -13,6 +13,24 @@ impl App {
             .then(|| self.folder_sizes.row_label(&entry.path))
     }
     pub(crate) fn update_visible_folder_sizes(&mut self) {
+        // These dialogs replace the entry hit regions. Keep the last known
+        // sizes for the live grid and sample without scheduling more scans.
+        if self.settings.auto_folder_sizes
+            && !self.busy
+            && matches!(
+                self.dialog,
+                Some(
+                    Dialog::View(_)
+                        | Dialog::Settings
+                        | Dialog::Edit {
+                            kind: EditKind::Setting(_),
+                            ..
+                        }
+                )
+            )
+        {
+            return;
+        }
         let mut paths = BTreeSet::new();
         if self.settings.auto_folder_sizes && self.dialog.is_none() && !self.busy {
             for (_, target) in &self.hits {

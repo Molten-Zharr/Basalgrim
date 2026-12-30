@@ -121,6 +121,11 @@ pub enum Target {
         token: u64,
         delta: isize,
     },
+    ViewTileSize {
+        token: u64,
+        part: Option<crate::preferences::TilePart>,
+        delta: isize,
+    },
     FileColumns {
         owner: PathOwner,
         request: u64,

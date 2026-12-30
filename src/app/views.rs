@@ -1,14 +1,24 @@
 use super::*;
 use crate::{
     input::{Key, KeyPress},
+    preferences::TilePart,
     view::ViewMode,
 };
 
+#[derive(Clone)]
 pub struct ViewMenu {
     pub token: u64,
     pub owner: PathOwner,
     pub request: u64,
     pub selected: usize,
+}
+impl ViewMenu {
+    pub const FIRST_SIZE: usize = ViewMode::ALL.len();
+    pub const RESET_SIZES: usize = Self::FIRST_SIZE + TilePart::ALL.len();
+
+    pub(super) fn valid(&self, app: &App) -> bool {
+        self.owner.valid(app) && app.panes[self.owner.pane].tab().request == self.request
+    }
 }
 impl App {
     pub(super) fn zoom_file_pane(&mut self, pane: usize, direction: i8) {
@@ -52,10 +62,7 @@ impl App {
         let Some(Dialog::View(menu)) = &self.dialog else {
             return;
         };
-        if menu.token != token
-            || !menu.owner.valid(self)
-            || self.panes[menu.owner.pane].tab().request != menu.request
-        {
+        if menu.token != token || !menu.valid(self) {
             return;
         }
         if let Some(mode) = mode {
@@ -69,6 +76,30 @@ impl App {
                 .clamp(1, 16);
             self.preferences_changed();
         }
+    }
+    pub(super) fn view_tile_size(&mut self, token: u64, part: Option<TilePart>, delta: isize) {
+        if self.settings.view_mode() != ViewMode::Icons
+            || !matches!(&self.dialog, Some(Dialog::View(menu)) if menu.token == token && menu.valid(self))
+        {
+            return;
+        }
+        let Some(Dialog::View(menu)) = &mut self.dialog else {
+            return;
+        };
+        if let Some(part) = part {
+            menu.selected =
+                ViewMenu::FIRST_SIZE + TilePart::ALL.iter().position(|p| *p == part).unwrap();
+            if delta == 0 {
+                let origin = menu.clone();
+                self.edit_tile_size(part, Some(origin));
+                return;
+            }
+            part.adjust(&mut self.settings.appearance, delta);
+        } else {
+            menu.selected = ViewMenu::RESET_SIZES;
+            self.settings.appearance.tile_sizes = Default::default();
+        }
+        self.preferences_changed();
     }
     pub fn select_view(&mut self, mode: ViewMode) {
         self.cancel_file_drag();
@@ -99,14 +130,33 @@ impl App {
             return false;
         };
         let token = menu.token;
+        let last = if self.settings.view_mode() == ViewMode::Icons {
+            ViewMenu::RESET_SIZES
+        } else {
+            ViewMode::ALL.len() - 1
+        };
+        let selected = menu.selected.min(last);
         match press.key {
             Key::Escape => self.cancel_dialog(),
-            Key::Up => menu.selected = menu.selected.saturating_sub(1),
-            Key::Down => menu.selected = (menu.selected + 1).min(3),
+            Key::Home => menu.selected = 0,
+            Key::End => menu.selected = last,
+            Key::Up => menu.selected = selected.saturating_sub(1),
+            Key::Down => menu.selected = (selected + 1).min(last),
+            Key::Left | Key::Right | Key::Enter if selected >= ViewMenu::FIRST_SIZE => {
+                let part = TilePart::ALL.get(selected - ViewMenu::FIRST_SIZE).copied();
+                let delta = match press.key {
+                    Key::Left => -1,
+                    Key::Right => 1,
+                    _ => 0,
+                };
+                if part.is_some() || delta == 0 {
+                    self.view_tile_size(token, part, delta);
+                }
+            }
             Key::Left => self.view_control(token, None, -1),
             Key::Right => self.view_control(token, None, 1),
             Key::Enter => {
-                let mode = ViewMode::ALL[menu.selected];
+                let mode = ViewMode::ALL[selected];
                 self.view_control(token, Some(mode), 0);
             }
             _ => {}

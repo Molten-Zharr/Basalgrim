@@ -1,14 +1,14 @@
 //! Shared file-view policy. Column mode fills the viewport vertically, then scrolls right.
 use serde::{Deserialize, Serialize};
 
-/// Smaller text is composed in pixels only in the native window. The shared
-/// renderer owns the rectangle and the already formatted, visible lines.
+/// The shared renderer owns the text, style and cell geometry. Only the
+/// native window can rasterize a different font size inside that rectangle.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TileCaption {
     pub area: ratatui::layout::Rect,
     pub lines: Vec<String>,
-    pub foreground: [u8; 3],
-    pub scale_percent: u16,
+    pub style: ratatui::style::Style,
+    pub font_size: u16,
 }
 
 /// Ratatui cell geometry for one file pane. Zero is the default zoom.

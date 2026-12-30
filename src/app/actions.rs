@@ -342,6 +342,7 @@ impl App {
                 self.dialog = Some(Dialog::Help);
             }
             Action::Settings => {
+                self.settings_view.sample_viewport = self.file_areas[self.active];
                 self.design.revision = self.design.revision.wrapping_add(1);
                 self.dialog = Some(Dialog::Settings);
             }
@@ -441,14 +442,15 @@ impl App {
             self.choose_conflict(crate::conflicts::Choice::Cancel);
             return;
         }
-        if matches!(
-            self.dialog,
-            Some(Dialog::CaptureBinding { .. })
-                | Some(Dialog::Edit {
-                    kind: EditKind::Setting(_),
-                    ..
-                })
-        ) {
+        if let Some(Dialog::Edit {
+            kind: EditKind::Setting(edit),
+            ..
+        }) = &self.dialog
+        {
+            self.dialog = self.setting_parent(edit);
+            return;
+        }
+        if matches!(self.dialog, Some(Dialog::CaptureBinding { .. })) {
             self.dialog = Some(Dialog::Settings);
             return;
         }
@@ -626,8 +628,11 @@ impl App {
                     return;
                 }
                 if let EditKind::Setting(edit) = kind {
+                    let Some(parent) = self.setting_parent(&edit) else {
+                        return;
+                    };
                     match self.submit_setting(edit.clone(), &text) {
-                        Ok(()) => self.dialog = Some(Dialog::Settings),
+                        Ok(()) => self.dialog = Some(parent),
                         Err(error) => {
                             self.dialog = Some(Dialog::Edit {
                                 kind: EditKind::Setting(edit),

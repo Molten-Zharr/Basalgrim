@@ -6,6 +6,90 @@ use std::{collections::BTreeMap, sync::OnceLock};
 pub const MIN_FONT_SIZE: u16 = 10;
 pub const MAX_FONT_SIZE: u16 = 32;
 
+/// None tracks the application font until a specific size is chosen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TileSizes {
+    pub icon_percent: u16,
+    pub name_px: Option<u16>,
+    pub details_px: Option<u16>,
+}
+
+impl Default for TileSizes {
+    fn default() -> Self {
+        Self {
+            icon_percent: 100,
+            name_px: None,
+            details_px: None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TilePart {
+    Icon,
+    Name,
+    Details,
+}
+
+impl TilePart {
+    pub const ALL: [Self; 3] = [Self::Icon, Self::Name, Self::Details];
+
+    pub fn label(self, gui: bool) -> &'static str {
+        match self {
+            Self::Icon => "Значок и миниатюра",
+            Self::Name if gui => "Имя файла",
+            Self::Name => "Имя файла (окно)",
+            Self::Details if gui => "Дата и размер",
+            Self::Details => "Дата и размер (окно)",
+        }
+    }
+    pub fn bounds(self) -> (u16, u16) {
+        match self {
+            Self::Icon => (50, 200),
+            Self::Name | Self::Details => (MIN_FONT_SIZE, MAX_FONT_SIZE),
+        }
+    }
+    pub fn value(self, appearance: &Appearance) -> u16 {
+        let sizes = appearance.tile_sizes;
+        let base = appearance.font_size;
+        match self {
+            Self::Icon => sizes.icon_percent,
+            Self::Name => sizes.name_px.unwrap_or(base),
+            Self::Details => sizes
+                .details_px
+                .unwrap_or_else(|| (base * 4).div_ceil(5).max(14).min(base)),
+        }
+    }
+    pub fn display(self, appearance: &Appearance) -> String {
+        let value = self.value(appearance);
+        match self {
+            Self::Icon => format!("{value}%"),
+            Self::Name | Self::Details => format!("{value} пикс."),
+        }
+    }
+    pub fn set(self, sizes: &mut TileSizes, value: u16) {
+        let (min, max) = self.bounds();
+        let value = value.clamp(min, max);
+        match self {
+            Self::Icon => sizes.icon_percent = value,
+            Self::Name => sizes.name_px = Some(value),
+            Self::Details => sizes.details_px = Some(value),
+        }
+    }
+    pub fn adjust(self, appearance: &mut Appearance, direction: isize) {
+        let step = if self == Self::Icon { 25 } else { 1 };
+        let current = self.value(appearance);
+        let (min, max) = self.bounds();
+        let value = current
+            .saturating_add_signed(step * direction.signum() as i16)
+            .clamp(min, max);
+        if value != current {
+            self.set(&mut appearance.tile_sizes, value);
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum IconMode {
@@ -109,6 +193,7 @@ pub struct Appearance {
     pub corners: Corners,
     pub icon_mode: IconMode,
     pub thumbnails: bool,
+    pub tile_sizes: TileSizes,
     pub sidebar_mode: PanelMode,
     pub preview_mode: PanelMode,
     pub animations: bool,
@@ -124,6 +209,7 @@ impl Default for Appearance {
             corners: Corners::default(),
             icon_mode: IconMode::default(),
             thumbnails: true,
+            tile_sizes: TileSizes::default(),
             sidebar_mode: PanelMode::Auto,
             preview_mode: PanelMode::Auto,
             animations: false,
@@ -265,6 +351,15 @@ impl Appearance {
     }
     pub fn normalize(&mut self) -> Result<()> {
         self.font_size = self.font_size.clamp(MIN_FONT_SIZE, MAX_FONT_SIZE);
+        let sizes = &mut self.tile_sizes;
+        let (min, max) = TilePart::Icon.bounds();
+        sizes.icon_percent = sizes.icon_percent.clamp(min, max);
+        for size in [&mut sizes.name_px, &mut sizes.details_px]
+            .into_iter()
+            .flatten()
+        {
+            *size = (*size).clamp(MIN_FONT_SIZE, MAX_FONT_SIZE);
+        }
         for palette in self.colors.values() {
             for token in palette.keys() {
                 ensure!(

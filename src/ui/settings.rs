@@ -150,6 +150,25 @@ pub fn render(app: &mut App, frame: &mut Frame, palette: Palette) {
         content.height = content.height.saturating_sub(2);
     }
     let rows = app.settings_rows();
+    if app.settings_view.section == SettingsSection::Themes
+        && app.settings_view.tab == SettingsTab::Icons
+    {
+        let rows_height = rows.len() as u16 * if content.width < 48 { 3 } else { 2 };
+        if content.width >= 82 {
+            let width = (content.width / 3).min(52);
+            let sample = Rect::new(content.right() - width, content.y, width, content.height);
+            content.width -= width + 3;
+            files::tile_sample(app, frame, sample, palette);
+        } else if content.height >= rows_height + 7 {
+            let sample = Rect::new(
+                content.x,
+                content.y + rows_height,
+                content.width,
+                content.height - rows_height,
+            );
+            files::tile_sample(app, frame, sample, palette);
+        }
+    }
     let stacked = content.width < 48;
     let step = if stacked { 3 } else { 2 };
     let capacity = (content.height / step).max(1) as usize;
